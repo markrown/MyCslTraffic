@@ -6,6 +6,9 @@
 
 ## ⚠️ 尚未翻译：本项目只有中文 / Not translated: Chinese only
 
+完全由豆包AI制作。
+100% of the code was written by Doubao AI.
+
 游戏内菜单、面板文字、配置注释、README 与使用说明都是**中文**写成的，**目前没有做英文本地化，软件里也没有英文界面**。
 The in-sim menus, panel strings, config comments, README and user guide are written in **Chinese**. **No English localization has been done** — the software has no English UI.
 
