@@ -548,6 +548,8 @@ class TrafficManager(object):
             "hard_cut_nm": float(self.cfg["range"].get("hard_cut_nm", 20.0)),
             "gate_quota": int((self.cfg["traffic"].get("gate_quota") or {}).get(level, 0)),
             "gate_cap": int((self.cfg["traffic"].get("gate_cap") or {}).get(level, 0)),
+            # 停机位上的飞机不按时段消失：夜里机坪也该停着飞机
+            "gate_ignore_hours": bool(self.cfg["traffic"].get("gate_ignore_hours", True)),
             "scoring": self.cfg["scoring"],
             "csl_match_fn": self.csl_index.match,
             "airport_icao": icao,

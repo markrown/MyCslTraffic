@@ -4,13 +4,17 @@
 为什么单独成一个模块：生成规则要能脱离 Tkinter 单独跑自检（tools/check_fill.py），
 所以这里只有纯函数，不碰界面、不写文件。
 
-三条硬约束（每条都是踩过的坑）：
+四条硬约束（每条都是踩过的坑）：
 1. **机型必须是该航司在本机 CSL 里真实有涂装的那一款**。否则游戏里要么降级成别家
    涂装（"川航的飞机顶着澳门航空涂装"），要么直接不出现。素材只从三处取：
    插件写好的 logs/csl_index.json、编辑器现扫的索引、已有池里出现过的 (航司,机型)
    组合——绝不凭空猜航司配什么机型。
 2. **呼号全局唯一**：同池已有的号 + 本次生成的号都不能撞，撞了后一条会盖掉前一条。
-3. **时段起止不能相同**（validate 判"永不出现"）；地面航班时段收在 6-23 更像真的。
+3. **时段起止不能相同**（validate 判"永不出现"）。
+4. **地面优先**：先按份额把停机位航班排满，剩下的名额才给进近/离场/飞越。
+   按权重随机抽会出事——12 条里地面只抽到 3~4 架，再撞上 23 点后的时段，
+   机坪上真的只剩一架（用户实测原话"地面只有一架飞机"）。
+   停机位上的飞机是"停着"的，时段按全天算，不该半夜消失。
 """
 from __future__ import annotations
 
@@ -23,12 +27,18 @@ import random
 STATE_SPREAD = {
     "approach": {"dist": (6.0, 13.0), "agl": (2200, 5200), "hours": (0, 24), "speed": 180},
     "departure": {"dist": (2.0, 5.5), "agl": (1500, 4200), "hours": (0, 24), "speed": 160},
-    "gate": {"dist": (0.25, 0.8), "agl": (0, 0), "hours": (6, 23), "speed": 0},
+    # 停机位：飞机停在那儿就是停着，24 小时都在（以前收在 6-23，23 点一过机坪全空）
+    "gate": {"dist": (0.25, 0.8), "agl": (0, 0), "hours": (0, 24), "speed": 0},
     "overfly": {"dist": (9.0, 15.0), "agl": (18000, 24000), "hours": (0, 24), "speed": 430},
 }
 
-# 配比：地面要够（进游戏第一眼就能看见），进近略多，飞越少量
-STATE_WEIGHTS = (("gate", 32), ("approach", 30), ("departure", 22), ("overfly", 16))
+# 地面优先：先把机坪排满，剩下的名额才分给空中的。
+# 以前是「按权重整体抽」（gate 32 / approach 30 / departure 22 / overfly 16），
+# 12 条里只抽到 3~4 架地面，抽得偏一点、或者刚好过了 23 点，机坪上就只剩一架。
+GROUND_SHARE = 0.5       # 地面至少占一半
+GROUND_MIN = 6           # 而且不少于 6 架（对齐 config 的 gate_quota 中档）
+GROUND_MAX = 0.65        # 地面最多占这么多，别把池搞成停机坪展览
+AIR_WEIGHTS = (("approach", 34), ("departure", 26), ("overfly", 14))
 
 # 挑机型时的偏好顺序：常见窄体在前，宽体在后（挑不到就用该航司任一款）
 TYPE_PREF = ("A320", "A321", "A319", "A20N", "A21N", "B738", "B739", "B38M",
@@ -179,18 +189,41 @@ def pick_type(types, rnd):
 
 
 # --------------------------------------------------------------- 生成
-def _spread_states(states):
-    """把 (状态, 权重) 展开成可随机抽的列表；空集合给默认配比。"""
-    pairs = [(s, int(w)) for s, w in STATE_WEIGHTS if int(w) > 0]
-    if states:
-        wanted = set(states)
-        pairs = [(s, w) for s, w in pairs if s in wanted]
-        if not pairs:                       # 只选了默认配比里没有的状态
-            pairs = [(s, 1) for s in sorted(wanted)]
-    out = []
-    for s, w in pairs:
-        out.extend([s] * w)
-    return out or ["overfly"]
+def _plan_states(rnd, n, states):
+    """排生成计划：地面先排满，剩下的名额再按权重分给空中状态，最后打散顺序。
+
+    states 是用户勾选的状态；只勾了空中状态时就不放地面（尊重勾选）。
+    """
+    n = max(0, int(n))
+    if not n:
+        return []
+    wanted = set(states or STATE_SPREAD)
+    air = [s for s in ("approach", "departure", "overfly") if s in wanted]
+    want_gate = "gate" in wanted or not air
+
+    plan = []
+    if want_gate and not air:                # 只勾了地面：整批都停机坪
+        return ["gate"] * n
+    if want_gate:
+        ground = int(round(n * GROUND_SHARE))
+        ground = max(ground, min(GROUND_MIN, n))
+        if air:                              # 还有空中状态可放时，别把整池都摆成停机坪
+            ground = min(ground, max(1, int(round(n * GROUND_MAX))))
+        ground = min(ground, n)
+        plan.extend(["gate"] * ground)
+
+    left = n - len(plan)
+    if left > 0:
+        bag = []
+        for s, w in AIR_WEIGHTS:
+            if s in air:
+                bag.extend([s] * int(w))
+        if not bag:                              # 只勾了地面以外的怪组合：均匀铺
+            bag = list(air) or ["overfly"]
+        plan.extend(rnd.choice(bag) for _ in range(left))
+
+    rnd.shuffle(plan)
+    return plan
 
 
 def _clean_pairs(pairs):
@@ -211,7 +244,7 @@ def random_flights(icao, existing_callsigns, n, states=None, pairs=None,
     """造 n 条航班（已 normalize 的 dict，可直接 append 进池）。
 
     icao / existing_callsigns：当前池的机场码与已占用的呼号（保证不撞号）。
-    states：只想生成哪几种状态（None = 用默认配比）。
+    states：只想生成哪几种状态（None = 全都要）；地面优先，见 _plan_states。
     pairs：{航司: [机型]}，必须来自真实涂装（见模块头注释）；为空则返回空列表。
     airport_row：(名称, 城市, lat, lon, 标高ft)，用来填默认经纬度/海拔。
     prefer_airlines：优先抽的航司（一般是"这个池里已有的 + 大陆主力"）。
@@ -228,13 +261,12 @@ def random_flights(icao, existing_callsigns, n, states=None, pairs=None,
         prefer = [a for a in CN_MAJOR if a in pairs]
     # 优先集合太小时别死磕它，不然整池只有一两家航司
     prefer_p = 0.75 if len(prefer) >= 3 else 0.5
-    pool_states = _spread_states(states)
+    plan = _plan_states(rnd, int(n), states)      # 地面优先的状态计划（见 _plan_states）
     used = set(existing_callsigns or ())
     counter = {}
     out = []
 
-    for _ in range(max(0, int(n))):
-        state = rnd.choice(pool_states)
+    for state in plan:
         spec = STATE_SPREAD.get(state, STATE_SPREAD["overfly"])
         airline = rnd.choice(prefer) if (prefer and rnd.random() < prefer_p) \
             else rnd.choice(airlines)

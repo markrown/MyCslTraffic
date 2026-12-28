@@ -370,7 +370,8 @@ def topup_rows(icao, rows, amap, target=TARGET_PER_POOL):
         elif state == "departure":
             dist, agl, h0, h1 = rnd.uniform(2.0, 5.5), rnd.uniform(1500, 4200), 0, 24
         elif state == "gate":
-            dist, agl, h0, h1 = rnd.uniform(0.25, 0.8), 0.0, 6, 23
+            # 停机位上的飞机是停着的：时段给全天，否则 23 点后机坪整片空掉
+            dist, agl, h0, h1 = rnd.uniform(0.25, 0.8), 0.0, 0, 24
         else:
             dist, agl, h0, h1 = rnd.uniform(9.0, 15.0), rnd.uniform(18000, 24000), 0, 24
         out.append((callsign, airline, ac, state, h0, h1,

@@ -13,7 +13,7 @@
 | | |
 |---|---|
 | Name | MyCslTraffic (local flight-pool AI traffic) |
-| Version | v1.0 |
+| Version | v1.0.1 |
 | Requires | X-Plane 12 + XPPython3 |
 | Operation | **Fully offline** — no network access, no ADS-B, no outbound requests of any kind |
 | Model source | The X-CSL package already installed on this machine (X-CSL mapping) |
@@ -685,23 +685,31 @@ Click `Random fill...`, choose how many rows (default 12), tick the states you w
 departure / overfly), optionally give a seed (same seed reproduces the same batch), and tick
 "clear the pool first" to rebuild instead of append.
 
-It is not blind randomness — the three rules exist so the aircraft you generate actually show up in-sim
+It is not blind randomness — the four rules exist so the aircraft you generate actually show up in-sim
 looking right:
 
+- **Ground first**: stands are filled before anything else (half the batch, at least 6 rows), and only the
+  remaining slots go to approach / departure / overfly. With the old weight-only draw (32% gate) a batch of
+  12 produced 3-4 parked aircraft, and after 23:00 the 06-23 gate windows filtered even those away — users
+  ended up with a single aircraft on the apron. Untick "gate" if you only want airborne traffic.
 - **Types come only from liveries that airline really has in your CSL package** (from `logs/csl_index.json`,
   written by the plugin after one run; otherwise scan with Tools -> Scan X-CSL index; otherwise it falls back
   to combinations already present in your pools and says so in the dialog).
   No "Sichuan Airlines jet wearing a Macau livery", and no aircraft skipped for a missing model.
 - **Callsigns avoid every number already used**, so two rows never overwrite each other.
-- **Hours / distance / altitude follow each state's sensible range** (gate rows sit in 06-23, approach rows
-  automatically point at the airport), so validation passes as-is.
+- **Hours / distance / altitude follow each state's sensible range** (gate rows are all-day, because a parked
+  aircraft is parked; approach rows automatically point at the airport), so validation passes as-is.
 
 About three quarters of the rows are drawn from airlines already in this pool plus major Chinese carriers,
 the rest from the full set — so a Chinese airport does not end up full of foreign freighters.
 Junk codes like `@TA` found in CSL folder names are filtered out.
-After filling, the status bar reports how many airlines and types you got.
+After filling, the status bar reports how many are on the ground, how many airlines and how many types.
 
-Editor self-check: `python tools/check_fill.py` (27 assertions, pure functions, no dialogs).
+Older pools still carry 06-23 gate windows; the plugin side covers that with `gate_ignore_hours = true`
+(see the config section), so parked aircraft no longer vanish at night even without regenerating a pool.
+
+Editor self-check: `python tools/check_fill.py` (34 assertions, pure functions, no dialogs, including
+"still 6 aircraft on the ground at 23:30").
 
 **Placement: prefer "relative to airport"** — just give bearing (deg), distance (nm) and height above ground (ft).
 Approach traffic is automatically turned toward the airport, and you never have to recompute coordinates when you change airports.
@@ -730,6 +738,8 @@ min_keep = 5                # guaranteed minimum, keep it at 5 or above
 update_interval_sec = 0.5   # refresh interval; raise to 1.0 if FPS drops
 airport_detect_nm = 15      # how close counts as "being at this airport"
 gate_nearby = true          # park ground traffic on the closest free stand; false = use pool stands
+gate_ignore_hours = true    # parked aircraft ignore active_hour (a parked jet stays parked)
+                            # false = strict schedule (the apron empties after 23:00)
 
 [traffic.levels]            # cap per level, freely adjustable
 low = 5
@@ -812,6 +822,7 @@ Then click "Reload config / CSL index" in the sim.
 | Aircraft fly but no cockpit labels | Look for `[HUD] 首次画出 N 个座舱浮字` in the log. If absent, everything is behind you or outside the view (pan around); if present but invisible, raise `screen_max_nm` |
 | Labels appear shifted or mirrored | The camera axis convention doesn't match; send the `[HUD] FOV ...` log lines |
 | Nothing on the ground at the airport | You are not at one of the 14 pooled airports, or `gate_quota` was set to 0; check the "shown x/y (on ground n)" log |
+| Only one aircraft on the ground at night | Older pools wrote 06-23 gate windows, so the apron emptied after 23:00. Make sure `gate_ignore_hours = true` (the default), or run Random fill again to write all-day ground rows |
 | **The map shows aircraft right next to me, but nothing is rendered in 3D** | This is the most subtle trap in the project — see 6.1 below. First look for a batch of `[XP] obj 加载完成 xxx.obj` and `[DIAG] ... obj 就绪 N 加载中 M` lines; N should climb to the number of parts that airport uses within ~15 seconds |
 
 ### 6.1 Why "it's right next to me on the map but invisible in 3D" happens

@@ -82,8 +82,8 @@ def main():
         if not (0 <= r["active_hour_start"] <= 24 and 0 <= r["active_hour_end"] <= 24):
             bad.append((r["callsign"], "时段越界", (r["active_hour_start"], r["active_hour_end"])))
     check("每条的距离/高度/时段都在区间内", not bad, bad[:4])
-    check("地面航班时段收在 6-23",
-          all(r["active_hour_start"] >= 6 and r["active_hour_end"] <= 23
+    check("地面航班时段是全天（停着的飞机不按时段消失）",
+          all((r["active_hour_start"], r["active_hour_end"]) == (0, 24)
               for r in rnd_rows if r["state"] == "gate"))
 
     print("[3] 航向有点道理")
@@ -162,6 +162,46 @@ def main():
                                    airport_row=ap.AIRPORTS["ZUUU"])
     check("脏航司码被过滤掉", dirty and all(r["airline_icao"] == "CCA" for r in dirty),
           sorted({r["airline_icao"] for r in dirty}))
+
+    print("[9] 地面优先：机坪上不能只剩一架")
+    for n in (12, 24, 42):
+        rows = fillmod.random_flights("ZUUU", set(), n, pairs=pairs, seed=7,
+                                      airport_row=ap.AIRPORTS["ZUUU"])
+        ground = sum(1 for r in rows if r["state"] == "gate")
+        check("生成 %d 条时地面 ≥ %d 架" % (n, n // 2), ground >= n // 2, ground)
+
+    # 用户实测的原话："地面只有一架飞机"——23 点后 gate 时段一过，整片机坪被过滤光了。
+    # 现在地面航班时段是全天，且插件默认让 gate 忽略时段，半夜也该停着一排。
+    night = [poolmod.normalize(r) for r in fillmod.random_flights(
+        "ZUUU", set(), 12, pairs=pairs, seed=7, airport_row=ap.AIRPORTS["ZUUU"])]
+    night_ctx = {
+        "limit": 15, "min_keep": 5, "range_enable": True, "range_nm": 12.0,
+        "gate_quota": 6, "gate_cap": 9, "gate_ignore_hours": True,
+        "lat": ap.AIRPORTS["ZUUU"][2], "lon": ap.AIRPORTS["ZUUU"][3],
+        "scoring": {"cn_airline_bonus": 40, "near_bonus_max": 12,
+                    "csl_matched_bonus": 30, "csl_missing_penalty": -20,
+                    "out_of_range_penalty": -80,
+                    "state_bonus": {"approach": 25, "departure": 20,
+                                    "gate": 10, "overfly": 5}},
+        "airport_icao": "ZUUU", "airport_table": ap.AIRPORTS, "csl_match_fn": None,
+    }
+    for hour in (2.0, 23.5):
+        ctx = dict(night_ctx, hour=hour)
+        sel, _rep = poolmod.select_flights(night, [], ctx)
+        ground = sum(1 for f in sel if f["state"] == "gate")
+        check("%05.2f 时仍有 6 架地面（配额达标）" % hour, ground >= 6, ground)
+
+    # 老池里的 gate 时段写的是 6-23：忽略时段的开关要能把它们救回来
+    old = [dict(f, active_hour_start=6, active_hour_end=23) for f in night]
+    sel_old, _rep = poolmod.select_flights(old, [], dict(night_ctx, hour=23.9))
+    check("旧池 6-23 的 gate 在 23:54 也不消失",
+          sum(1 for f in sel_old if f["state"] == "gate") >= 6,
+          sum(1 for f in sel_old if f["state"] == "gate"))
+    sel_off, _rep = poolmod.select_flights(old, [], dict(night_ctx, hour=23.9,
+                                                         gate_ignore_hours=False))
+    check("gate_ignore_hours=false 时按老规矩过滤",
+          sum(1 for f in sel_off if f["state"] == "gate") == 0,
+          sum(1 for f in sel_off if f["state"] == "gate"))
 
     print()
     if BAD:

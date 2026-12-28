@@ -6,9 +6,6 @@
 
 ## ⚠️ 尚未翻译：本项目只有中文 / Not translated: Chinese only
 
-完全由豆包AI制作。
-100% of the code was written by Doubao AI.
-
 游戏内菜单、面板文字、配置注释、README 与使用说明都是**中文**写成的，**目前没有做英文本地化，软件里也没有英文界面**。
 The in-sim menus, panel strings, config comments, README and user guide are written in **Chinese**. **No English localization has been done** — the software has no English UI.
 
@@ -24,9 +21,9 @@ The English text below is only a repository introduction for international users
 进游戏后按**你所在的机场**和**模拟时间**挑航班，用你本机已装好的 **X-CSL** 模型把飞机摆到机场里 ——
 进近、离场、停廊桥、高空飞越都有。不联网、不读 ADS-B、不下载模型，你的机模库就是它的全部素材。
 
-- **14 个大陆枢纽航班池 + 1 个全局保底池**，共 596 条示例航班，进哪个机场就自动切哪个池
+- **14 个大陆枢纽航班池 + 1 个全局保底池**，共 634 条示例航班，进哪个机场就自动切哪个池
 - **四档流量**：低 5 / 中 15 / 高 25 / 极高 35，任何档位至少 5 架，20 nm 之外不选
-- **按真实涂装配机型**：本机 IVAO_CSL 实测 5303 条涂装、91 种机型、1375 家航司，池里 596 条航班全部精确命中本航司涂装
+- **按真实涂装配机型**：本机 IVAO_CSL 实测 5303 条涂装、91 种机型、1375 家航司，池里 634 条航班全部精确命中本航司涂装
 - **停在真实机位**：14 个机场 3843 个机位取自 apt.dat，就近选位，并分几架到 250–1000 m 外，保留机坪纵深
 - **地面有动作**：倒车推出（机头朝向不变）→ 贴滑行中心线边走边转滑出
 - **进离港时刻表**：当日班次、机型、按实时风选使用跑道（平行跑道分到场/离场），可翻页、可导 CSV
@@ -37,7 +34,8 @@ The English text below is only a repository introduction for international users
 
 运行环境：**X-Plane 12 + XPPython3**，X-CSL 模型需自己装（插件只读取，不修改、不下载）。
 
-当前状态：v1.0 静态摆放版，已装进本机 X-Plane 12，并用实际 IVAO_CSL 包跑通了端到端预检。
+当前状态：v1.0.1（含机坪推出/滑出、地面优先的随机填充），已装进本机 X-Plane 12，并用实际 IVAO_CSL 包跑通了端到端预检。
+各版本改了什么见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## Introduction (English)
 
@@ -47,10 +45,10 @@ and places them using the **X-CSL** models you already have installed — on app
 gate, or overflying at altitude. No network access, no ADS-B, no model downloads: your existing CSL library
 is the whole asset base.
 
-- **14 hub flight pools + 1 global fallback pool**, 596 sample flights; the pool switches automatically with your airport
+- **14 hub flight pools + 1 global fallback pool**, 634 sample flights; the pool switches automatically with your airport
 - **Four traffic levels**: 5 / 15 / 25 / 35 aircraft, always at least 5, nothing beyond 20 nm is selected
 - **Aircraft types matched to real liveries**: 5303 liveries, 91 types and 1375 airlines measured on the
-  IVAO_CSL package, and all 596 pool flights resolve to their own airline's livery
+  IVAO_CSL package, and all 634 pool flights resolve to their own airline's livery
 - **Real parking stands**: 3843 stands for 14 airports extracted from `apt.dat`, nearest-first, with a few
   aircraft deliberately parked 250–1000 m away so the apron keeps some depth
 - **Ground motion**: straight-back pushback (nose heading unchanged), then a turn while following the taxi centerline
@@ -72,7 +70,7 @@ Requirements: **X-Plane 12 + XPPython3**. The X-CSL models are yours to install 
 ## 1. 能力边界（先说清楚，避免期待错位）
 
 做：
-- 按玩家所在机场自动切池（14 个大陆枢纽池 + 1 个全局保底池，共 596 条示例航班）
+- 按玩家所在机场自动切池（14 个大陆枢纽池 + 1 个全局保底池，共 634 条示例航班）
 - 四档流量：低 5 / 中 15 / 高 25 / 极高 35，任何档位保底不少于 5 架
 - 排序偏好：国内航司 > 离你更近 > 进近/离场优先 > 本地有 CSL 模型
 - X-CSL 自动扫描 + 机型/航司读取 + `manual_map.json` 人工兜底
@@ -82,7 +80,11 @@ Requirements: **X-Plane 12 + XPPython3**. The X-CSL models are yours to install 
   平行跑道分用到场/离场）、状态；可翻页，可导出 CSV
 - **地面滑行**：倒车推出 → 贴滑行中心线边走边转滑出（ZUTF 无滑行道数据时静止）
 
-
+已验证的事实（不是估计）：
+- 扫你本机的 IVAO_CSL 包：**5303 条涂装、91 个机型、1375 家航司、0 个缺失文件、1.3 秒**
+- 池里 634 条航班 **全部精确命中**本航司涂装（0 条降级、0 条缺失）
+- 一机多部件（机身 + 涂装层）能正确拆开叠加，11 架飞机 = 22 个实例，位置完全重合
+- 14 个机场 **41 条跑道**从 apt.dat 实测抽出（双流 02R/20L、02L/20R 各 3602 m）
 
 不做（第一版刻意砍掉，保持小而稳）：
 - 不联网取航班、不读 ADS-B、不解析 WorldTraffic 数据
@@ -98,9 +100,16 @@ Requirements: **X-Plane 12 + XPPython3**. The X-CSL models are yours to install 
 XPlane12-AITraffic/
 ├── 启动编辑器.bat           ← 双击打开航班池编辑器
 ├── README.md
-├── DOC/                     ← 使用说明（中英文各一份，给自己/给别人看）
+├── CHANGELOG.md             ← 各版本改了什么（v1.0.1 起）
+├── LICENSE
+├── 安装说明.txt             ← 和 docs\安装说明.txt 是同一份（改一处记得改另一处）
+├── docs/                    ← 使用说明（中英文各一份，给自己/给别人看）
 │   ├── 使用说明_中文.md
-│   └── User-Guide_EN.md
+│   ├── User-Guide_EN.md
+│   ├── 航班编辑器使用说明.txt
+│   ├── 安装说明.txt
+│   ├── 开发路线图.md
+│   └── 示例_时刻表_ZUUU.csv
 ├── plugin/                  ← 交付源；已同步到 X-Plane 的 PythonPlugins
 │   ├── PI_MyCslTraffic.py   ← 插件入口（XPPython3 认 PI_ 前缀，只扫顶层）
 │   ├── config.toml          ← 全部可调参数
@@ -109,14 +118,13 @@ XPlane12-AITraffic/
 │   ├── rules/manual_map.json← CSL 人工兜底映射
 │   └── data/airport_list.json
 ├── editor/editor.py         ← 编辑器
-├── tools/
-│   ├── seed_pools.py        ← 批量生成/重建航班池（按真实涂装矩阵配机型）
-│   ├── selftest.py          ← 离线自检（配置/池/CSL/限流/定位/排序/降级）
-│   ├── ui_smoke.py          ← 编辑器界面冒烟测试
-│   ├── check_real_csl.py    ← 扫真实 CSL 包，报告机型/航司/多部件/匹配抽查
-│   ├── check_pool_match.py  ← 逐条核对池里航班能否拿到本航司涂装
-│   └── precheck_install.py  ← 不开游戏验证已安装插件（虚拟 xp，端到端）
-└── docs/
+└── tools/
+    ├── seed_pools.py        ← 批量生成/重建航班池（按真实涂装矩阵配机型）
+    ├── selftest.py          ← 离线自检（配置/池/CSL/限流/定位/排序/降级）
+    ├── ui_smoke.py          ← 编辑器界面冒烟测试
+    ├── check_real_csl.py    ← 扫真实 CSL 包，报告机型/航司/多部件/匹配抽查
+    ├── check_pool_match.py  ← 逐条核对池里航班能否拿到本航司涂装
+    └── precheck_install.py  ← 不开游戏验证已安装插件（虚拟 xp，端到端）
 ```
 
 ---
@@ -124,7 +132,7 @@ XPlane12-AITraffic/
 ## 3. 安装（本机已完成）
 
 > 面向使用者的分步安装说明——含可直接粘贴的复制命令、CSL 路径校验、离线预检、卸载方法——
-> 在 `DOC\使用说明_中文.md` 第二节（英文版 `DOC\User-Guide_EN.md` 第 2 节）。
+> 在 `docs\使用说明_中文.md` 第二节（英文版 `docs\User-Guide_EN.md` 第 2 节）。
 
 实际位置：
 
@@ -179,6 +187,11 @@ AI medium @ ZUUU (0.0 nm) | shown 15/15, ground 6, nearest 0.0 nm | farthest 9.6
 `[traffic.gate_quota]`（下限 4/6/9/12）与 `[traffic.gate_cap]`（上限 5/9/12/15）双向夹住，
 实测四档为 `5+4 / 15+6 / 25+9 / 35+15`（总数+地面），所以一进游戏往窗外看就必然有飞机停在廊桥边。
 
+> 配额能不能真的填满，取决于**池里那时有多少条地面航班**。旧池/旧版随机填充把地面时段写成 6–23，
+> 23 点一过全被时段过滤，日志只剩 `ground 1`——这就是用户说的"地面只有一架飞机"。
+> 现在两头都补了：`gate_ignore_hours = true`（默认）让停机位航班不按时段消失，
+> 编辑器的随机填充也改成**地面优先**（见下节）。
+
 **这些机位是按你当前位置就近挑的**（`traffic._bind_nearby_gates`，`[traffic] gate_nearby`）：
 你站在哪片停机坪，飞机就停在最近的几个空机位上。双流实测最近 70 m；首都 159 m、浦东 245 m
 （`tools/check_gate_near.py`）。绑定按航班号记住，滑行时不会跟着跳，
@@ -203,7 +216,7 @@ AI medium @ ZUUU (0.0 nm) | shown 15/15, ground 6, nearest 0.0 nm | farthest 9.6
 
 走的是 `XPLMMap` 图层 API（`registerMapCreationHook` + `createMapLayer` + `mapProject` + `drawMapLabel`），
 **不占 multiplayer 槽位、不写 dataref、不影响 TCAS**，所以 35 架全能标出来，关掉即消失。
-没走槽位路线的原因写在 `DOC\使用说明_中文.md` 的 3.3 节：槽位只有 19 个、会和 swift/xPilot 抢、
+没走槽位路线的原因写在 `docs\使用说明_中文.md` 的 3.3 节：槽位只有 19 个、会和 swift/xPilot 抢、
 X-Plane 会额外渲染一个模型叠成两架、退出必须还原 override。
 
 局限：这层标签只在**地图上**，3D 世界里另有一套（见下一节）。
@@ -314,19 +327,25 @@ X 东 / Y 上 / Z 南；heading 真北顺时针；屏幕原点在**左下角**�
 ### 随机填充（`editor/fill.py`）
 
 点 `随机填充…` 填个数、勾想生成的状态，就有一批新航班进列表（也可勾「清空现有航班后再填充」重建整池）。
-它的三条硬约束，都是为了"填进去的飞机在游戏里真的会出现、而且长得对"：
+它的四条硬约束，都是为了"填进去的飞机在游戏里真的会出现、而且长得对"：
 
 | 约束 | 做法 | 不这么做会怎样 |
 |---|---|---|
 | 机型必须对得上涂装 | 只从**该航司在本机真有模型**的机型里挑（`logs/csl_index.json`，没有就现扫） | 游戏里降级成别家涂装，或整架被跳过 |
 | 呼号不能撞 | 航司码 + 4 位序号，避开池里已有号码和本批已用号码 | 后一条盖掉前一条，看着少了几架 |
-| 时段不能空 | 各状态给合理区间，地面航班收在 6–23 | 校验判"永不出现"，预览里数不到 |
+| 时段不能空 | 各状态给合理区间；地面航班是全天（停着的飞机一直在） | 校验判"永不出现"，预览里数不到 |
+| **地面优先** | 先排满停机位（占一半、不少于 6 架），剩下的名额才给进近/离场/飞越 | 机坪上只剩一架，落地看不到飞机 |
+
+地面优先是硬指标而不是权重：以前按 `gate 32 / approach 30 / departure 22 / overfly 16` 整体抽，
+12 条里只抽到 3~4 架地面，再赶上 23 点后（旧池地面时段写的是 6–23）整片机坪被时段过滤光，
+用户实测"地面只有一架飞机"。现在插件侧另有一道保险：`gate_ignore_hours = true` 让停机位航班
+不按 `active_hour` 消失，老池不用重做也照样全天停着。
 
 航司也不是纯随机撒：约 3/4 从**这个池里已有的航司 + 大陆主力航司**里抽，其余才从全集随机，
 所以不会出现"中国机场满场外国货运机"。CSL 目录里那些 `@TA` 之类的脏码会被过滤掉。
-素材来源和"命中涂装"在对话框里直接写明，生成完状态栏会汇报"几家航司 / 几种机型"。
+素材来源和"命中涂装"在对话框里直接写明，生成完状态栏会汇报"地面几架 / 几家航司 / 几种机型"。
 
-自检：`python tools/check_fill.py`（27 项，纯函数、不弹窗）；编辑器整体冒烟见 `tools\ui_smoke.py`。
+自检：`python tools/check_fill.py`（34 项，纯函数、不弹窗，含"夜间仍有 6 架地面"）；编辑器整体冒烟见 `tools\ui_smoke.py`。
 
 > 编辑器改完保存，游戏里点一次「重新载入配置」就生效；池文件按修改时间缓存，改了就自动重读。
 
@@ -492,7 +511,7 @@ LIVERY B738 CCA WL
 python tools\selftest.py          :: 配置 / 池校验 / CSL 推断 / 四档限流 / 全天保底 / 相对定位 / 排序 / 缺模型降级
 python tools\ui_smoke.py          :: 编辑器界面构建 + 预览
 python tools\check_real_csl.py    :: 扫真实 CSL 包（5303 条，1.3 秒）
-python tools\check_pool_match.py  :: 596 条航班逐条核对涂装
+python tools\check_pool_match.py  :: 634 条航班逐条核对涂装
 python tools\precheck_install.py  :: 已安装插件的端到端预检
 ```
 

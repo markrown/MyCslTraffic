@@ -31,6 +31,7 @@ DEFAULTS = {
         "gate_alt_offset_ft": 0.0,      # 地面飞机高度微调：正值抬高（比如机坪看着埋了就填 3~5）
         "gate_min_player_m": 55.0,      # 离玩家小于这个距离的机位不分配（防止 AI 压在玩家身上）
         "gate_min_sep_m": 50.0,         # AI 两两之间的最小中心距（宽体翼展 60 m 也够）
+        "gate_ignore_hours": True,      # 停机位上的飞机不按 active_hour 消失（夜里机坪也该有飞机）
         "taxi": {                       # 机坪滑出：往后推出 → 转向 → 沿滑行道中心线走一段
             "enable": True,
             "count": 1,                 # 每个机场让几架动起来（0 = 全部静止）

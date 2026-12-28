@@ -317,6 +317,7 @@ def select_flights(pool_flights, fallback_flights, ctx):
     ctx = {
         "hour": 14.5, "lat": .., "lon": .., "limit": 15, "min_keep": 5,
         "range_enable": True, "range_nm": 20.0, "scoring": {...},
+        "gate_ignore_hours": True,   # 地面航班不按时段消失（停着的飞机一直在）
         "csl_match_fn": callable or None
     }
     返回 (选中航班列表, 报告字典)。
@@ -338,18 +339,26 @@ def select_flights(pool_flights, fallback_flights, ctx):
         "skipped_by_range": 0,
         "csl_missing": [],
         "filled_by_fallback": 0,
+        "gate_kept_offhours": 0,
     }
 
     scored = []
     seen = set()
     hard_cut = float(ctx.get("hard_cut_nm") or 0.0)
+    # 停机位上的飞机是"停着"的：它不该按航班时段消失。
+    # 以前 gate 航班时段写 6-23，23 点一过整片机坪全空，实测只剩一架
+    # （日志 "[RUN] ... ground 1"，"没选到能推出的飞机（地面 1 架）"）。
+    gate_always = bool(ctx.get("gate_ignore_hours", True))
     for f in pool_flights:
         if not f.get("callsign") or f["callsign"] in seen:
             continue
         seen.add(f["callsign"])
         if not active_now(f, hour):
-            report["skipped_by_hour"] += 1
-            continue
+            if gate_always and f.get("state") == "gate":
+                report["gate_kept_offhours"] += 1     # 过了时段，但它是停着的，照留
+            else:
+                report["skipped_by_hour"] += 1
+                continue
         sc, dist, matched = score_flight(f, ctx)
         # 硬上限：超过 hard_cut_nm 的一律不要，不管档位、不管保底
         if hard_cut > 0.0 and dist > hard_cut:
@@ -386,7 +395,9 @@ def select_flights(pool_flights, fallback_flights, ctx):
         used = {f["callsign"] for f in selected}
         extras = []
         for f in fallback_flights:
-            if f["callsign"] in used or not active_now(f, hour):
+            if f["callsign"] in used:
+                continue
+            if not active_now(f, hour) and not (gate_always and f.get("state") == "gate"):
                 continue
             sc, dist, _ = score_flight(f, ctx)
             if hard_cut > 0.0 and dist > hard_cut:

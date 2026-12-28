@@ -590,7 +590,10 @@ class Editor(object):
                         variable=replace_var).grid(
             row=5, column=0, columnspan=4, sticky="w", pady=(8, 0))
         ttk.Label(frame,
-                  text="机型只从该航司真实有涂装的那些里挑，呼号自动避开已有号码。",
+                  text="地面优先：先排满停机位（默认占一半、不少于 %d 架），剩下的名额才给"
+                       "进近/离场/飞越——不然进游戏机坪上只有一架。\n"
+                       "机型只从该航司真实有涂装的那些里挑，呼号自动避开已有号码。"
+                       % fillmod.GROUND_MIN,
                   foreground="#666", wraplength=380, justify="left").grid(
             row=6, column=0, columnspan=4, sticky="w", pady=(8, 10))
 
@@ -649,8 +652,9 @@ class Editor(object):
         self.run_preview()
         airlines = sorted({f.get("airline_icao") for f in flights})
         types = sorted({f.get("ac_type") for f in flights})
-        msg = "已%s %d 条（%d 家航司 / %d 种机型，全部命中本机涂装）" % (
-            "清空重建" if replace else "追加", len(flights), len(airlines), len(types))
+        ground = sum(1 for f in flights if (f.get("state") or "") == "gate")
+        msg = "已%s %d 条（地面 %d 架 / %d 家航司 / %d 种机型，全部命中本机涂装）" % (
+            "清空重建" if replace else "追加", len(flights), ground, len(airlines), len(types))
         if len(made) < n:
             msg += "；另有 %d 条因呼号排满没生成" % (n - len(made))
         msg += "。记得保存（Ctrl+S）"
@@ -757,17 +761,26 @@ class Editor(object):
             "range_enable": bool(CFG["range"].get("enable", True)),
             "range_strict": bool(CFG["range"].get("strict", False)),
             "range_nm": rng,
+            # 地面配额/上限也照游戏里的配置算，否则预览和进游戏看到的地面架数对不上
+            "gate_quota": int((CFG["traffic"].get("gate_quota") or {}).get(lv, 0)),
+            "gate_cap": int((CFG["traffic"].get("gate_cap") or {}).get(lv, 0)),
+            "gate_ignore_hours": bool(CFG["traffic"].get("gate_ignore_hours", True)),
+            "hard_cut_nm": float(CFG["range"].get("hard_cut_nm", 20.0)),
             "scoring": CFG["scoring"], "csl_match_fn": matcher,
             "airport_icao": preview_icao, "airport_table": TABLE,
         }
         selected, rep = poolmod.select_flights(self.pool["flights"], fb_flights, ctx)
+        ground = sum(1 for f in selected if (f.get("state") or "") == "gate")
 
         lines = []
         lines.append("模拟 %05.2f 时 | %s 档（上限 %d）| 半径 %.0f nm | %s | 预览机场 %s"
                      % (ctx["hour"], lv, limit, rng, note, preview_icao))
-        lines.append("池内 %d 条，时段外 %d，超半径 %d，保底补 %d，最终显示 %d 架"
-                     % (rep["pool_total"], rep["skipped_by_hour"], rep["skipped_by_range"],
-                        rep["filled_by_fallback"], len(selected)))
+        lines.append("池内 %d 条，时段外 %d（地面过点照留 %d），超半径 %d，保底补 %d，"
+                     "最终显示 %d 架（地面 %d / 配额 %d）"
+                     % (rep["pool_total"], rep["skipped_by_hour"],
+                        rep.get("gate_kept_offhours", 0), rep["skipped_by_range"],
+                        rep["filled_by_fallback"], len(selected), ground,
+                        ctx["gate_quota"]))
         lines.append("-" * 78)
         lines.append("%-9s %-5s %-5s %-9s %7s %8s %7s %s"
                      % ("呼号", "航司", "机型", "状态", "距离nm", "高度ft", "得分", "模型"))
