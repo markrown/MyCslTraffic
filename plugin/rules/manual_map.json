@@ -1,0 +1,6 @@
+{
+  "_说明": "人工兜底映射，优先级最高。键格式：机型|航司（机型可写 * 通配），值是 obj 路径（绝对路径最稳，也可写相对 X-Plane 根目录的路径）。改完在菜单里点「重新载入配置」生效。",
+  "_示例_精确": "B738|CCA -> C:/X-Plane 12/Resources/CSL/MyPack/B738_CCA/B738_CCA.obj",
+  "_示例_通配": "A320|*   -> C:/X-Plane 12/Resources/CSL/MyPack/A320/A320.obj",
+  "_示例_通用替换": "*|CSN   -> C:/X-Plane 12/Resources/CSL/MyPack/B738_CSN/B738_CSN.obj"
+}

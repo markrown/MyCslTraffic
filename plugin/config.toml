@@ -1,0 +1,132 @@
+# MyCslTraffic 配置（改完在 X-Plane 菜单里点「重新载入配置」即可生效）
+
+[traffic]
+level = "medium"                 # low / medium / high / ultra
+min_keep = 5                     # 保底架数，不足由 fallback_pool.json 补
+update_interval_sec = 0.5        # 刷新间隔，觉得卡就调到 1.0
+max_instances_hard = 35          # 硬上限，任何档位都不会超过
+airport_detect_nm = 15.0         # 距机场多近算"在该机场"
+only_when_near_airport = false   # true = 远离所有机场时不显示交通
+gate_nearby = true               # true = 地面飞机停到"离你最近的空机位"
+                                 #        你站在哪片停机坪，飞机就停在你眼前的廊桥位上
+                                 #        false = 用池里写死的机位（可能落到航站楼另一头 1.5 km 外，看不到）
+gate_group_exclusive = true      # true = 313L / 313R 这类"同一物理机位的两侧"只停一架
+                                 #        apt.dat 里这种成对机位很多，当成两个位子会停两架、直接穿模
+gate_min_player_m = 55.0         # 离玩家小于这个距离的机位不给 AI（米）
+                                 # 旧值 22 m 太近：A320 翼展 36 m，机翼会直接压在玩家座舱上
+gate_min_sep_m = 50.0            # AI 两两之间的最小中心距（米），宽体翼展 60 m 也够
+                                 # 排不下时会自动放宽到 55%（玩家安全距离永不放宽）
+gate_alt_offset_ft = 0.0         # 地面飞机高度微调（英尺，正值抬高）
+                                 # 地面飞机直接用探针的局部坐标；万一某片机坪还是差几英尺，
+                                 # 菜单里有「抬高/降低 5 ft」三个旋钮，点完自动写回这里
+
+[traffic.taxi]                   # 机坪滑出：往后推出 → 转向 → 沿滑行道中心线走一段
+enable = true                    # false = 全部静止停在机位（只有航行灯）
+count = 1                        # 每个机场让几架飞机动起来
+pushback_m = 25.0                # 往后倒车推出多远（米），机头朝向不动
+pushback_mps = 0.8               # 倒车速度，拖车很慢
+turn_radius_m = 9.0              # 之后向前滑行时前轮转向的转弯半径（米），窄体机在机坪上就是这个量级
+turn_dps = 25.0                  # 角速度上限（度/秒），防止半径算出来过猛
+lookahead_m = 8.0                # 追点前视距离（米），越小贴线越紧
+taxi_m = 300.0                   # 接上滑行线后走多远（米）
+taxi_mps = 2.5                   # 滑行速度（约 5 节）
+
+[traffic.levels]
+low = 5
+medium = 15
+high = 25
+ultra = 35
+
+[traffic.gate_quota]             # 每档"至少"几架停在机场地面（坐标来自 apt.dat 的真实机位）
+                                 # 一进游戏往窗外看就有飞机停在廊桥边，不然很难相信 AI 真的在跑
+low = 4
+medium = 6
+high = 9
+ultra = 12
+
+[traffic.gate_cap]               # 地面"最多"几架，超出的换成进近/离场/过顶，总数不变
+low = 5
+medium = 9
+high = 12
+ultra = 15
+
+
+[traffic.gate_far]               # 中档及以上：分几架停到离你几百米外的机位上
+                                 # 全部飞机都"离你最近"看着像模型展台：一圈飞机围着你的座舱，
+                                 # 远处廊桥一片空。分几架到远处，机场才有纵深。
+enable = true
+min_m = 250                      # 离你至少这么远才算"远处的机位"（米）
+max_m = 1000                     # 再远就不安排：1 km 外已经看不清，等于白摆
+keep_near = 2                    # 近处至少留几架（否则窗外又空了）
+
+[traffic.gate_far.count_by_level]  # 每档安排几架在远处
+low = 0                          # 低档只留眼前几架，最省性能
+medium = 3
+high = 5
+ultra = 7
+
+[range]
+enable = true                    # 只显示半径内的飞机（超出仅惩罚排序，仍可能被保底池带进来）
+strict = false                   # true = 超出档位半径的航班直接不显示（更干净但要更多池数据）
+hard_cut_nm = 20.0               # 硬上限：离你超过这个距离的航班一律不选，任何档位、保底池都一样
+                                 #   想更紧凑就调到 15，想放宽就调到 25，填 0 表示不限制
+
+[range.range_by_level]
+low = 8                          # 低档只留最近的，画面最清爽
+medium = 12
+high = 16
+ultra = 20                       # 极高档也压在 20 海里内
+
+[labels]
+map = true                       # 在默认地图（M 键）上给每架 AI 飞机画航班号标签
+                                 # 关掉就是 false，也可以在菜单里「显示/隐藏地图航班标签」切换
+screen = true                    # 座舱/外部视野里的航班号浮字（三维投影到屏幕，类似 swift 的 label）
+screen_max_nm = 20.0             # 只给这个距离内、且出现在画面里的飞机写字
+screen_max_labels = 25             # 一屏最多写几架（按离你最近的优先，太多会互相压）
+
+[scoring]
+cn_airline_bonus = 40            # 国内航司加分
+near_bonus_max = 12              # 离玩家最近的额外加分上限（调大=更偏"就近"）
+csl_matched_bonus = 30           # 本地有对应 CSL 模型加分
+csl_missing_penalty = -20        # 缺模型扣分（排后面，通常根本不会创建）
+out_of_range_penalty = -80       # 超出档位半径的惩罚
+
+[scoring.state_bonus]
+approach = 25
+departure = 20
+gate = 10
+overfly = 5
+
+[csl]
+search_dirs = [                  # 相对 X-Plane 根目录，也可以是绝对路径
+  "Resources/plugins/IVAO_CSL/CSL",   # 本机实际在用：x-csl.ru 包经 swift 转换后装在这
+  "Resources/CSL",
+  "Custom Data/CSL",
+  "Aircraft/CSL",
+]
+manual_map = "rules/manual_map.json"
+fallback_obj = ""                # 可选：缺模型时统一用这个 obj（填绝对路径最稳）
+reload_on_start = true
+
+[pool]
+dir = "flight_pools"
+fallback_file = "fallback_pool.json"
+
+[motion]
+enable = false                   # 基础版保持静态；true 则按航向缓慢漂移
+max_drift_nm = 8.0               # 漂移到离原点这么远时拉回原点
+
+[tcas]
+# 把 AI 飞机喂成 X-Plane 的 TCAS 交通目标（G1000 / 地图 / 交通仪表上能看到，
+# 也会参与 X-Plane 12.4.1+ 的交通告警）。默认关，原因：
+#   打开要先抢「AI 飞机控制权」，如果你同时在用 VATSIM/IVAO 这类联机插件，
+#   控制权在它手里，本插件会直接放弃（日志里会写一句），不会跟它抢。
+# 菜单里「TCAS：AI 飞机作为交通目标」可以随时一键开关，无需重启。
+enable = false
+# 只写 mode C / GND 应答机模式，不写 TA/RA：不会给你的 TCAS 下发 descend/climb 指令。
+# 上限 63 个目标（X-Plane 接口上限），按离你由近到远取。
+
+[log]
+verbose = true
+log_csl_miss = true
+log_file = "logs/mytraffic.log"
