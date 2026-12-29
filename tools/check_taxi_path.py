@@ -45,6 +45,7 @@ LEVEL = "medium"
 TAXI = cfg["traffic"].get("taxi") or {}
 PUSH_M = float(TAXI.get("pushback_m", 25.0))
 TAXI_SPEED = float(TAXI.get("taxi_mps", 2.5))
+PUSH_SPEED = float(TAXI.get("pushback_mps", 0.8))
 MIN_CLEAR_M = 15.0
 LINE_TOL_M = 8.0
 DT = 0.5                    # 每步 0.5 s，相当于真机 2 Hz 刷新
@@ -52,6 +53,7 @@ MAX_STEPS = 900
 
 problems = []
 lines = []
+smooth = []
 
 
 class FakeXp(object):
@@ -144,7 +146,9 @@ def run_stand(icao, name, lat, lon):
         st = mgr._taxi[cs]
         modes.append(st["mode"])
         traj.append((la, lo, float(st["heading"]), st["mode"], st.get("travelled", 0.0)))
-        if st["mode"] == "hold" and st.get("travelled", 0.0) > 0:
+        # 滑行结束就停：这里的推演只验"推出 → 沿线滑行"，
+        # 滑到跑道口之后后面的对正/滑跑/起飞由 tools\check_circuit.py 单独验
+        if st.get("travelled", 0.0) > 0 and st["mode"] not in ("push", "taxi"):
             break
 
     push_pts = [t for t in traj if t[3] == "push"]
@@ -241,6 +245,117 @@ def run_stand(icao, name, lat, lon):
         problems.append("%s %s: %s 滑行中贴近 %s，最近 %.0f m（要求 > %.0f m）"
                         % (icao, name, cs, worst[1], worst[0], MIN_CLEAR_M))
 
+    # 4) 每帧推进 vs 0.5 秒推进：同一段时间走同样远，但每步位移细得多
+    #    这就是"滑行不再一顿一顿"的量化判据（0.5 秒一步 = 1.25 m 的跳变）
+    #    注意要复用 _assign_taxi 建好的那份初始状态（里面有接滑行线的 node），
+    #    直接 pop 掉重建会得到一个 node=None 的空状态，飞机推到 25 m 就"等许可"了。
+    init_st = dict(mgr._taxi[cs])
+    init_st.update({"mode": "push", "dist": 0.0, "travelled": 0.0, "path": None,
+                    "lat": float(mover["lat"]), "lon": float(mover["lon"]),
+                    "heading": float(mover.get("heading", 0.0)), "last": 5000.0})
+
+    def _run(dt, seconds):
+        mgr._taxi[cs] = dict(init_st)     # 从头再走同一条路线
+        clock[0] = 5000.0
+        pts = []
+        for _ in range(max(2, int(round(seconds / dt)))):
+            clock[0] += dt
+            la, lo = mgr._advance(cs, mover)
+            pts.append((la, lo))
+        return pts
+
+    def _legs(pts):
+        return [ap.haversine_nm(pts[i - 1][0], pts[i - 1][1],
+                                pts[i][0], pts[i][1]) * 1852.0
+                for i in range(1, len(pts))]
+
+    coarse = _run(0.5, 90.0)
+    fine = _run(1.0 / 60.0, 90.0)
+    legs_c, legs_f = _legs(coarse), _legs(fine)
+    tc, tf = sum(legs_c), sum(legs_f)
+    mc, mf = max(legs_c or [0.0]), max(legs_f or [0.0])
+    if tf > 0.5 and abs(tc - tf) / tf > 0.10:
+        problems.append("%s %s: %s 每帧推进与 0.5 秒推进走的距离差 %.0f%%（应基本一致）"
+                        % (icao, name, cs, abs(tc - tf) / tf * 100.0))
+    if not (mf > 0.0 and mc > 5.0 * mf):
+        problems.append("%s %s: %s 每帧一步 %.2f m / 0.5 秒一步 %.2f m，差距不够"
+                        "（说明位置还没按帧推进）" % (icao, name, cs, mf, mc))
+    smooth.append("%-6s %-12s %s 90 秒走 %.0f m | 每帧一步 %.2f m，0.5 秒一步 %.2f m"
+                  % (icao, name, cs, tf, mf, mc))
+
+    # 5) 每帧回写实例这条路本身也要通：tick_ground() 真把实例挪了，且每帧只挪几厘米
+    class _FakeXp(object):
+        api = None
+        simulate = False          # 走真机那条路径：探针 + 局部坐标回写
+
+        def __init__(self):
+            self.calls = []
+            self.probes = 0
+
+        def ensure_csl_datarefs(self):
+            return ()
+
+        def world_to_local(self, la, lo, alt):
+            return ((lo - mover["lon"]) * 111320.0 * math.cos(math.radians(mover["lat"])),
+                    float(alt), (la - mover["lat"]) * 110540.0)
+
+        def probe_ground_local(self, la, lo):
+            self.probes += 1
+            return ((lo - mover["lon"]) * 111320.0 * math.cos(math.radians(mover["lat"])),
+                    0.0, (la - mover["lat"]) * 110540.0)
+
+        def set_instance_local(self, inst, x, y, z, hdg, p=0.0, r=0.0, data=()):
+            self.calls.append((x, z, hdg))
+
+        def set_instance_position(self, inst, la, lo, alt, hdg, p=0.0, r=0.0, data=()):
+            self.calls.append((la, lo, hdg))
+
+    fake = _FakeXp()
+    real_xp = mgr.xp
+    mgr.xp = fake
+    mgr._gnd_probe.clear()
+    mgr._taxi[cs] = dict(init_st)
+    clock[0] = 5000.0
+    mgr._flights[cs] = {"insts": [1], "flight": mover,
+                        "pos": (mover["lat"], mover["lon"]), "local": None}
+    prev = None
+    steps = []
+    for _ in range(60):
+        clock[0] += 1.0 / 60.0
+        if mgr.tick_ground() != 1 or not fake.calls:
+            problems.append("%s %s: %s tick_ground() 没把那一架回写出去" % (icao, name, cs))
+            break
+        cur = fake.calls[-1][:2]
+        if prev is not None:
+            steps.append(math.hypot(cur[0] - prev[0], cur[1] - prev[1]))
+        prev = cur
+    if steps and max(steps) > 0.1:
+        problems.append("%s %s: %s 每帧位移最大 %.3f m（应小于 0.1 m 才算顺滑）"
+                        % (icao, name, cs, max(steps)))
+    if steps and abs(sum(steps) - PUSH_SPEED) > 0.5 * PUSH_SPEED:
+        problems.append("%s %s: %s 一秒只走了 %.2f m（推出速度对不上）"
+                        % (icao, name, cs, sum(steps)))
+    # 高度缓存：60 帧里最多探一次（这个速度下一秒才走 0.8 m，远不到 3 m 的门槛）
+    if fake.probes > 5:
+        problems.append("%s %s: %s 60 帧探了 %d 次地形（高度应缓存，每帧都探就是帧时间尖峰）"
+                        % (icao, name, cs, fake.probes))
+    smooth[-1] += " | 60 帧地形探 %d 次" % fake.probes
+    # 起降循环那架（在天上跑五边）也归 tick_ground 推，所以要连它一起清掉，
+    # 才是真正"一个人都不用推"的局面。
+    cyc = mgr._cycle_cs
+    mgr._taxi_cs.clear()
+    mgr._cycle_cs = ""
+    if mgr.tick_ground() != 0:
+        problems.append("%s %s: 没有飞机在滑时 tick_ground() 应该什么都不做" % (icao, name))
+    if cyc and mgr._taxi.get(cyc) is not None:
+        # 反过来：地上没人、但循环那架还在天上，必须照样把它推走，
+        # 不能因为集合被清成空就让它在半空僵住。
+        mgr._cycle_cs = cyc
+        if mgr.tick_ground() <= 0:
+            problems.append("%s %s: 循环那架 %s 在天上却没被每帧推进" % (icao, name, cyc))
+        mgr._cycle_cs = ""
+    mgr.xp = real_xp
+
     travelled = traj[-1][4] if traj else 0.0
     lines.append("%-6s %-12s 地面 %2d 架 | %s@%-6s 推出 %.0f m 机尾向 | 连接段 %.0f m | "
                  "机头 %.0f° | 沿线走 %.0f m，最大偏线 %.1f m | 邻机最近 %.0f m"
@@ -254,6 +369,11 @@ for icao, stands in STANDS.items():
     for name, lat, lon in stands:
         run_stand(icao, name, lat, lon)
 for ln in lines:
+    print("  " + ln)
+
+print()
+print("=== 滑行顺滑度（每帧推进 vs 0.5 秒推进）===")
+for ln in smooth:
     print("  " + ln)
 
 print()

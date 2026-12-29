@@ -15,7 +15,9 @@ sys.path.insert(0, os.path.join(ROOT, "plugin"))
 
 from mytraffic import csl, pool  # noqa: E402
 
-XP_ROOT = r"D:\steam\steamapps\common\X-Plane 12"
+XP_ROOT = (os.environ.get("XP_ROOT")
+           or (sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else "")
+           or r"D:\steam\steamapps\common\X-Plane 12")
 CSL_DIR = os.path.join(XP_ROOT, "Resources", "plugins", "IVAO_CSL", "CSL")
 POOL_DIR = os.path.join(ROOT, "plugin", "flight_pools")
 

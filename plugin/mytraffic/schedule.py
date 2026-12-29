@@ -22,6 +22,9 @@ import math
 import os
 import zlib
 
+from . import airports as ap
+from . import pool as poolmod
+
 ARR = "ARR"
 DEP = "DEP"
 
@@ -37,6 +40,12 @@ def _rand(seed_text, lo, hi):
 def _hhmm(minutes):
     minutes = int(minutes) % (24 * 60)
     return "%02d:%02d" % (minutes // 60, minutes % 60)
+
+
+def _leg(dep, arr):
+    """时刻表里的航线列：起飞机场-到达机场，缺一个就写 "-"。"""
+    dep, arr = str(dep or ""), str(arr or "")
+    return "%s-%s" % (dep, arr) if (dep and arr) else "-"
 
 
 def _ang_diff(a, b):
@@ -157,9 +166,13 @@ class Schedule(object):
 
     # ------------------------------------------------------------ 班次生成
     def build(self, icao, flights, date_str, now_min, wind_dir_deg=0.0, wind_kts=0.0,
-              per_flight=2):
-        """生成一天的时刻表（按时刻排序）。flights 是池里该机场的条目列表。"""
+              per_flight=2, routes=None):
+        """生成一天的时刻表（按时刻排序）。flights 是池里该机场的条目列表。
+
+        routes 是 config 的 [routes] 段；关掉它就不写航线列（其余照旧）。
+        """
         rwy = self.pick_runways(icao, wind_dir_deg, wind_kts)
+        rc = poolmod.routes_cfg(routes)
         rows = []
         for f in flights or []:
             if not isinstance(f, dict) or f.get("enabled") is False:
@@ -170,6 +183,11 @@ class Schedule(object):
             state = str(f.get("state") or "").lower()
             if state == "overfly":
                 continue
+            dep = arr = ""
+            if rc["enable"]:
+                # 和画面用同一套规则：池里填了就用填的，没填按呼号派生
+                dep, arr, _src = poolmod.route_for(
+                    f, icao, ap.AIRPORTS, auto=rc["auto_for_legacy"])
             start = int(f.get("active_hour_start") or 0)
             end = int(f.get("active_hour_end") or 24)
             lo = max(0, start) * 60
@@ -182,17 +200,21 @@ class Schedule(object):
                 "ac": str(f.get("ac_type") or "?"),
                 "cn": bool(f.get("is_cn")),
                 "gate": str(f.get("note") or ""),
+                "dep": dep,
+                "arr": arr,
             }
             # 一天切成 count 段，每段里随机落一个班次：同一航班的两班不会挤在一起
             seg = max(30, span // count)
             if state == "approach":
                 for k in range(count):
                     t = lo + k * seg + _rand("%s|%s|a%d" % (cs, date_str, k), 0, seg - 1)
-                    rows.append(dict(base, min=min(t, hi - 1), kind=ARR, rwy=rwy.get("arr") or ""))
+                    rows.append(dict(base, min=min(t, hi - 1), kind=ARR,
+                                     rwy=rwy.get("arr") or "", route=_leg(dep, icao)))
             elif state == "departure":
                 for k in range(count):
                     t = lo + k * seg + _rand("%s|%s|d%d" % (cs, date_str, k), 0, seg - 1)
-                    rows.append(dict(base, min=min(t, hi - 1), kind=DEP, rwy=rwy.get("dep") or ""))
+                    rows.append(dict(base, min=min(t, hi - 1), kind=DEP,
+                                     rwy=rwy.get("dep") or "", route=_leg(icao, arr)))
             elif state == "gate":
                 # 过站：先到场，停 45~90 分钟再离场（停留时间必须完整，不能被时段末端截断）
                 for k in range(count):
@@ -202,8 +224,10 @@ class Schedule(object):
                     if t_in + stay > hi:
                         t_in = max(lo, hi - stay)
                     t_out = min(hi, t_in + stay)
-                    rows.append(dict(base, min=t_in, kind=ARR, rwy=rwy.get("arr") or ""))
-                    rows.append(dict(base, min=t_out, kind=DEP, rwy=rwy.get("dep") or ""))
+                    rows.append(dict(base, min=t_in, kind=ARR,
+                                     rwy=rwy.get("arr") or "", route=_leg(dep, icao)))
+                    rows.append(dict(base, min=t_out, kind=DEP,
+                                     rwy=rwy.get("dep") or "", route=_leg(icao, arr)))
 
         for r in rows:
             r["hhmm"] = _hhmm(r["min"])
@@ -215,12 +239,12 @@ class Schedule(object):
     @staticmethod
     def to_csv(rows, icao, date_str, path):
         """导出 CSV（带 BOM，Excel 直接双击不乱码）。"""
-        head = "时刻,方向,航班号,航司,机型,跑道,状态\n"
+        head = "时刻,方向,航班号,航司,机型,航线,跑道,状态\n"
         body = []
         for r in rows:
-            body.append("%s,%s,%s,%s,%s,%s,%s\n" % (
+            body.append("%s,%s,%s,%s,%s,%s,%s,%s\n" % (
                 r["hhmm"], KIND_LABEL.get(r["kind"], r["kind"]), r["callsign"],
-                r["airline"], r["ac"], r["rwy"] or "-", r["status"]))
+                r["airline"], r["ac"], r.get("route") or "-", r["rwy"] or "-", r["status"]))
         try:
             with open(path, "w", encoding="utf-8-sig", newline="") as f:
                 f.write(head)

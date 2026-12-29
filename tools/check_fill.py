@@ -203,6 +203,23 @@ def main():
           sum(1 for f in sel_off if f["state"] == "gate") == 0,
           sum(1 for f in sel_off if f["state"] == "gate"))
 
+    # 进近配额：落地循环要有候选。只剩一两架时，前机一落地、后机一复飞，跑道就空着
+    # （真机日志"[CYCLE] 可以进场的都在复飞"）。这一段用真实池验证配额会被补上。
+    real_doc, _err = poolmod.load_pool(os.path.join(PLUGIN, "flight_pools", "ZUUU.json"))
+    real_pool = [poolmod.normalize(r) for r in (real_doc or {}).get("flights", [])]
+    for quota in (2, 4):
+        sel_q, rep_q = poolmod.select_flights(
+            real_pool, [], dict(night_ctx, hour=18.0, range_nm=20.0, approach_quota=quota))
+        got = sum(1 for f in sel_q if f["state"] == "approach")
+        check("进近配额 %d 架时场上至少 %d 架进近（落地循环有候选）" % (quota, quota),
+              got >= quota, got)
+        check("配额补进来的不进过地面配额", sum(1 for f in sel_q if f["state"] == "gate") >= 6,
+              sum(1 for f in sel_q if f["state"] == "gate"))
+    check("进近配额生效时总数不变（15 架）",
+          len(poolmod.select_flights(
+              real_pool, [], dict(night_ctx, hour=18.0, range_nm=20.0,
+                                  approach_quota=4))[0]) <= 15)
+
     print()
     if BAD:
         print("FAIL %d 项不通过：" % len(BAD))

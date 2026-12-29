@@ -16,10 +16,22 @@
 """
 import math
 import os
+
+os.environ.setdefault("MYCSL_NO_LEASE", "1")  # 离线跑真实入口，但不去抢真机插件的单实例租约
 import sys
+import time
 import types
 
-XP_ROOT = r"D:\steam\steamapps\common\X-Plane 12"
+# X-Plane 根目录：优先环境变量 XP_ROOT，其次第一个命令行参数，最后才是这台机器上的常见路径
+# （别人下载仓库跑这个脚本时，改这两处任一种就行，不用动代码）
+XP_ROOT = (os.environ.get("XP_ROOT")
+           or (sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else "")
+           or r"D:\steam\steamapps\common\X-Plane 12")
+if not os.path.isdir(XP_ROOT):
+    print("找不到 X-Plane 12 目录：%s" % XP_ROOT)
+    print('请这样跑：set XP_ROOT="你的 X-Plane 12 目录" && python tools\\precheck_install.py')
+    print('或者：python tools\\precheck_install.py "你的 X-Plane 12 目录"')
+    sys.exit(2)
 PYPLUGINS = os.path.join(XP_ROOT, "Resources", "plugins", "PythonPlugins")
 
 # 模拟玩家坐在成都双流机场跑道头
@@ -88,9 +100,20 @@ def make_fake_xp():
         state["draw_phase"] = None
         return 1
 
-    for name in ("registerFlightLoopCallback", "unregisterFlightLoopCallback",
+    for name in ("unregisterFlightLoopCallback",
                  "drawString", "setMenuItemName", "checkMenuItem"):
         setattr(xp, name, rec(name))
+
+    # 飞行循环要按真实语义记下来：间隔 >0 = 多少秒后调，<0 = 隔几个循环调（-1 即每帧），
+    # 0 = 不调用（未激活）。真机上"每帧推进"曾经因为传了 0 而一次都没跑，这里是防复发。
+    state["loops"] = []
+
+    def registerFlightLoopCallback(cb, interval=0.0, refcon=None):
+        state["calls"].append("registerFlightLoopCallback")
+        state["loops"].append((getattr(cb, "__name__", str(cb)), float(interval)))
+        return 1
+
+    xp.registerFlightLoopCallback = registerFlightLoopCallback
 
     for fn in (createMenu, appendMenuItem, destroyMenu,
                registerDrawCallback, unregisterDrawCallback):
@@ -476,6 +499,7 @@ def main():
 
     print("[2] XPluginStart / XPluginEnable")
     pi = mod.PythonInterface()
+    problems = []
     pi.XPluginStart()
     # 出厂配置开着滑行，但预检要保证这条分支真被走到：假机场的机位只隔 40~50 m，
     # 把推出距离压到 12 m，否则机尾方向必然贴上邻机、选不出人来。
@@ -484,8 +508,41 @@ def main():
     _taxi_cfg["pushback_m"] = 12.0
     pi.XPluginEnable()
 
+    print("[2a] 出厂默认关闭（[general] start_enabled = false）")
+    print("    启动后 master=%s，绘制回调 phase=%r，实例 %d 个"
+          % (pi.master, state["draw_phase"], len(state["instances"])))
+    if "start_enabled" not in (pi.cfg.get("general") or {}):
+        problems.append("配置里没有 [general] start_enabled，默认值没落进 cfg")
+    if pi.master:
+        problems.append("start_enabled=false 时启动后 master 仍是 True（默认没关掉）")
+    if state["draw_phase"] is not None:
+        problems.append("默认关闭时不该注册绘制回调，phase=%r" % (state["draw_phase"],))
+    if state["instances"]:
+        problems.append("默认关闭时不该建任何实例，实际 %d 个" % len(state["instances"]))
+    # 用真实菜单项打开：后面所有测试都在"用户手动启动"后的状态下跑
+    state["menu_handler"](None, "master_on")
+    if not pi.master:
+        problems.append("点菜单「总开关：恢复全部效果」没能把插件打开")
+    print("    点菜单「恢复全部效果」-> master=%s，面板=%s，状态行=%s"
+          % (pi.master, pi.show_panel, pi.show_overlay))
+
+    print("[2b] 飞行循环的调度参数（0 = 不调用，<0 才是每帧）")
+    loops = dict(state["loops"])
+    print("    注册的循环：%s" % ", ".join("%s=%+.1f" % kv for kv in state["loops"]))
+    if "ground_loop_cb" not in loops:
+        problems.append("没有注册 ground_loop_cb（每帧推进），滑行会回到半秒一跳")
+    elif loops["ground_loop_cb"] >= 0:
+        problems.append("ground_loop_cb 的间隔是 %+.1f，必须 <0（-1 = 每帧）；"
+                        "传 0 在 SDK 里等于不调用" % loops["ground_loop_cb"])
+    if loops.get("flight_loop_cb", 1.0) <= 0:
+        problems.append("flight_loop_cb 的间隔是 %+.1f，主循环应该是正数秒"
+                        % loops.get("flight_loop_cb", 1.0))
+    _ret = pi.ground_loop_cb(0.016, 1.0, 1, None)
+    if _ret >= 0:
+        problems.append("ground_loop_cb 返回 %+.1f：返回 0 等于让 X-Plane 别再调它，"
+                        "总开关关一次就再也醒不过来" % _ret)
+
     print("[3] 跑主循环（玩家在 ZUUU，本地时间 10:00）")
-    problems = []
     print("    第一轮：obj 走异步加载，本轮绝不建实例（否则会建出永不渲染的空实例）")
     pi.flight_loop_cb(0.5, 1.0, 1, None)
     print("    第一轮后实例数 %d 个（应为 0），摘要：%s"
@@ -506,6 +563,95 @@ def main():
     n_inst = len(state["instances"])
     print("    加载 obj %d 个，创建实例 %d 个" % (n_obj, n_inst))
     print("    摘要：" + pi.mgr.summary_line())
+
+    # 端到端实测每帧推进：0.25 秒应该只挪出"这一步该走的距离"，
+    # 而不是"每 0.5 秒跳一大段"，也不是一次调用把好几秒的位移一次补上。
+    #
+    # 阈值必须按这架飞机**此刻自己的速度**算：`_taxi_cs` 里排第一的那架可能是
+    # 五边上 190 kt 的进近机（0.25 s 就该走 24 m），拿推出速度 0.8 m/s 的 0.6 m
+    # 去卡它，只会天天报警。真正要抓的是"一次调用补了好几秒的位移"。
+    if pi.mgr._taxi_cs:
+        _cs0 = sorted(pi.mgr._taxi_cs)[0]
+        _st0 = pi.mgr._taxi[_cs0]
+        _mode0 = _st0.get("mode")
+        _taxi_cfg = pi.mgr.cfg["traffic"].get("taxi") or {}
+        if _mode0 == "push":
+            _v0 = float(_taxi_cfg.get("pushback_mps", 0.8))
+        elif _st0.get("on_ground"):
+            _v0 = max(float(_taxi_cfg.get("taxi_mps", 2.5)) * 3.0, 2.0)
+        else:
+            _v0 = float(_st0.get("speed_kt") or 190.0) * 0.5144
+        _lim = max(0.6, _v0 * 0.25 * 1.6 + 0.2)
+        _la0, _lo0 = float(_st0["lat"]), float(_st0["lon"])
+        time.sleep(0.25)
+        _n = pi.ground_loop_cb(0.25, 1.0, 1, None)
+        _la1, _lo1 = float(_st0["lat"]), float(_st0["lon"])
+        _d = math.hypot((_la1 - _la0) * 110540.0,
+                        (_lo1 - _lo0) * 111320.0 * math.cos(math.radians(_la0)))
+        print("    每帧推进实测：%s（%s，%.0f m/s）0.25 秒挪了 %.3f m（上限 %.2f），"
+              "回调返回 %+.1f" % (_cs0, _mode0, _v0, _d, _lim, _n))
+        if _d <= 0.0:
+            problems.append("ground_loop_cb 调了一次但飞机没动（每帧推进没接上）")
+        elif _d > _lim:
+            problems.append("%s 0.25 秒挪了 %.2f m，超过这一步该走的 %.2f m（dt 被重复累加）"
+                            % (_cs0, _d, _lim))
+    # 天上那些"路过的"到底动没动：走真实创建 + 真实每帧回调，逐架量位移。
+    # 用户实测"天空只有一架在动"，离线必须能复现或否证——只测 cycle 那一架是不够的。
+    _air0 = {}
+    for _cs, _r in (pi.mgr._flights or {}).items():
+        _f = _r.get("flight") or {}
+        if (_f.get("state") or "") == "gate" or _cs in pi.mgr._taxi_cs:
+            continue
+        _p = _r.get("pos")
+        if not _p or _p[0] is None:
+            _p = (_f.get("lat"), _f.get("lon"))
+        if _p and _p[0] is not None:
+            _air0[_cs] = (float(_p[0]), float(_p[1]), _f.get("state") or "",
+                          bool(_r.get("driven")))
+    # 入口文件陷阱：XPPython3 只扫描 PythonPlugins\ 下的 PI_*.py，
+    # 而资源目录 MyCslTraffic\ 里可能还躺着一份旧的同名入口。
+    # 顶层那份要是没跟着升级，mytraffic 包是新代码、每帧回调还是老的
+    # （老版不调 tick_air），真机上就表现成"天上的飞机一动不动"。
+    try:
+        _entry_src = open(entry, "r", encoding="utf-8", errors="replace").read()
+        if "tick_air()" not in _entry_src:
+            problems.append("入口 %s 是旧版（没有调用 tick_air ），"
+                            "请把 MyCslTraffic 目录下的新版入口复制到 PythonPlugins\\ 根目录"
+                            % entry)
+        _entry2 = os.path.join(PYPLUGINS, "MyCslTraffic", "PI_MyCslTraffic.py")
+        if (os.path.abspath(_entry2) != os.path.abspath(entry) and os.path.isfile(_entry2)):
+            _a = open(entry, "rb").read()
+            _b = open(_entry2, "rb").read()
+            if _a != _b:
+                problems.append("两份入口不一致：%s 与 %s（升级时容易漏掉顶层那份）"
+                                % (entry, _entry2))
+    except Exception as exc:
+        problems.append("核对入口文件失败：%s" % exc)
+
+    if _air0:
+        for _i in range(50):
+            time.sleep(0.02)
+            pi.ground_loop_cb(0.02, 1.0, 1, None)
+        _moved, _still = [], []
+        for _cs, _p0 in _air0.items():
+            _r = pi.mgr._flights.get(_cs)
+            if not _r:
+                continue
+            _p1 = _r.get("pos")
+            _f1 = _r.get("flight") or {}
+            if not _p1 or _p1[0] is None:
+                _p1 = (_f1.get("lat"), _f1.get("lon"))
+            _dd = math.hypot((float(_p1[0]) - _p0[0]) * 110540.0,
+                             (float(_p1[1]) - _p0[1]) * 111320.0 * math.cos(math.radians(_p0[0])))
+            (_moved if _dd > 1.0 else _still).append("%s/%s%s %.0fm"
+                                                     % (_cs, _p0[2], "+driven" if _p0[3] else "", _dd))
+        print("    空中推进实测：%d 架空中航班，%d 架真的在动，%d 架没动 %s"
+              % (len(_air0), len(_moved), len(_still),
+                 ("（" + ", ".join(_still[:6]) + "）") if _still else ""))
+        if not _moved:
+            problems.append("每帧回调跑了 1 秒，空中的飞机一架都没动（motion 没生效？）")
+        elif _still:
+            problems.append("空中有 %d 架没动：%s" % (len(_still), ", ".join(_still[:6])))
 
     # 每架飞机的部件数 = 该飞机用到的 obj 数，核对多部件是否成对创建
     by_obj = {}
@@ -562,24 +708,57 @@ def main():
         gi = refs.index(gear_name)
         # 每个实例属于哪架飞机，按"地面/低空进近/高空巡航"算期望的起落架值
         inst_flight = {}
+        inst_rec = {}
+        live_field = float(getattr(pi.mgr, "_ref_elev_ft", 0.0) or 0.0)
         for _cs, _rec in (getattr(pi.mgr, "_flights", None) or {}).items():
             for _i in _rec.get("insts") or []:
                 inst_flight[_i] = _rec.get("flight") or {}
+                inst_rec[_i] = _rec
         n_ok = n_bad = 0
+        bad_detail = []
         for inst, info in state["instances"].items():
             data = info.get("data")
             fl = inst_flight.get(inst) or {}
+            rec = inst_rec.get(inst) or {}
+            # 期望值要按**运行中**的高度算，不能按池里那份原始 alt_agl_ft：
+            # 被起降循环接管（cyc）或每帧推进（driven）的飞机，高度/地面状态早就
+            # 不是池里那个数了——按池值比对会误报"地面飞机收着轮子"。
             gate = (fl.get("state") or "") == "gate"
             agl = float(fl.get("alt_agl_ft", 0.0) or 0.0)
-            want = 1.0 if (gate or agl < 3000.0) else 0.0
+            if rec and (rec.get("cyc") or rec.get("driven")):
+                gate = bool(rec.get("on_ground"))
+                agl = 0.0 if gate else max(0.0, float(rec.get("alt_ft") or 0.0) - live_field)
+            # 起飞/爬升这一段跟进近不是同一个门限：进近 3 000 ft 放轮，
+            # 起飞是"确认正爬升率就收轮"（离地 250 ft）。两边口径分开算，
+            # 否则离场飞机在 2 000 ft 爬升时会被误判成"该放轮"。
+            mode = ((getattr(pi.mgr, "_taxi", {}) or {}).get(fl.get("callsign")) or {}).get("mode") or ""
+            fstate = (fl.get("state") or "").lower()
+            if gate:
+                want = 1.0
+            elif rec.get("going_around"):
+                # 复飞按"确认正爬升率就收轮"，跟起飞同一套门限
+                want = 1.0 if agl < 250.0 else 0.0
+            elif mode == "climb" or fstate in ("climb", "climbing"):
+                want = 1.0 if agl < 250.0 else 0.0
+            elif mode in ("final_in", "final_cr") or fstate == "approach":
+                want = 1.0 if agl < 3000.0 else 0.0
+            else:
+                # 巡航/掠场（overfly）：轮子一律收起
+                want = 0.0
             if not data or len(data) != n_anim:
                 n_bad += 1
                 continue
             if abs(data[gi] - want) > 0.01:
                 n_bad += 1
+                if len(bad_detail) < 8:
+                    bad_detail.append("%s mode=%s 地面=%s 离地 %.0f ft 期望 %.0f 实给 %.0f"
+                                      % (fl.get("callsign") or "?", mode or "-", gate, agl,
+                                         want, data[gi]))
             else:
                 n_ok += 1
-        print("    实例动画值：起落架正确 %d 个，错误 %d 个（地面/进近 1.0，巡航 0.0）"
+        for _ln in bad_detail:
+            print("      " + _ln)
+        print("    实例动画值：起落架正确 %d 个，错误 %d 个（地面/进近 1.0，爬出 250 ft/巡航 0.0）"
               % (n_ok, n_bad))
         if n_bad:
             problems.append("实例的 gear_ratio 给错了，地面飞机会收着轮子")
@@ -591,29 +770,49 @@ def main():
         i_nav, i_land, i_taxi = _idx("nav_lites_on"), _idx("landing_lites_on"), _idx("taxi_lites_on")
         i_strobe, i_beacon = _idx("strobe_lites_on"), _idx("beacon_lites_on")
         taxi_cs = set(getattr(pi.mgr, "_taxi_cs", set()) or set())
+        # 起降循环上线后，`_taxi_cs` 里不只有"机坪上滑行"的飞机：还有进近的（空中）、
+        # 落地后刚落稳的（park）、正在跑道滑跑的。灯光断言只针对"机坪这一层"：
+        # 停稳的 → 只开航行灯；机坪滑行的 → 航行 + 防撞 + 滑行灯；空中/跑道滑跑不参与。
+        st_map = dict(getattr(pi.mgr, "_taxi", {}) or {})
         if min(i_nav, i_land, i_taxi, i_strobe, i_beacon) >= 0:
-            parked, moving = [], []
+            parked, moving = [], []          # 元素：(数据, 呼号, 阶段)
             for inst, info in state["instances"].items():
                 d = info.get("data")
                 if not d or not info.get("pos") or abs(info["pos"][1] - 499.0) >= 0.6:
                     continue
                 fl = inst_flight.get(inst) or {}
-                (moving if (fl.get("callsign") or "") in taxi_cs else parked).append(d)
-            bad_park = [d for d in parked
-                        if d[i_land] > 0.5 or d[i_taxi] > 0.5
-                        or d[i_strobe] > 0.5 or d[i_beacon] > 0.5]
-            bad_move = [d for d in moving
-                        if not (d[i_taxi] > 0.5 and d[i_beacon] > 0.5)
-                        or d[i_land] > 0.5 or d[i_strobe] > 0.5]
-            nav_off = [d for d in parked + moving if d[i_nav] <= 0.5]
+                cs = fl.get("callsign") or ""
+                st = st_map.get(cs) or {}
+                if st:
+                    mode = st.get("mode") or ""
+                    if mode in ("park", "hold"):
+                        parked.append((d, cs, mode))
+                    elif st.get("on_ground") and mode not in ("takeoff", "rollout"):
+                        moving.append((d, cs, mode))
+                    continue                 # 空中 / 跑道滑跑：不参与机坪灯光断言
+                (moving if cs in taxi_cs else parked).append((d, cs, "pool"))
+            good_park = [x for x in parked
+                         if x[0][i_land] <= 0.5 and x[0][i_taxi] <= 0.5
+                         and x[0][i_strobe] <= 0.5 and x[0][i_beacon] <= 0.5]
+            bad_move = [x for x in moving
+                        if not (x[0][i_taxi] > 0.5 and x[0][i_beacon] > 0.5)
+                        or x[0][i_land] > 0.5 or x[0][i_strobe] > 0.5]
+            nav_off = [x for x in parked + moving if x[0][i_nav] <= 0.5]
             print("    机位静止 %d 架：只开航行灯 %d 架，误开其他灯 %d 架"
-                  % (len(parked), len(parked) - len(bad_park), len(bad_park)))
+                  % (len(parked), len(good_park), len(parked) - len(good_park)))
             print("    机坪滑行 %d 架：滑行灯+防撞灯正确 %d 架，灯光给错 %d 架"
                   % (len(moving), len(moving) - len(bad_move), len(bad_move)))
-            if bad_park:
+            if len(good_park) != len(parked):
                 problems.append("静止在机位上的飞机还开着着陆/滑行/频闪/防撞灯")
             if bad_move:
+                for x in bad_move[:4]:
+                    d, cs, mode = x
+                    print("      灯光错在这架：%s(%s) nav=%.1f beacon=%.1f taxi=%.1f "
+                          "strobe=%.1f land=%.1f"
+                          % (cs, mode, d[i_nav], d[i_beacon], d[i_taxi], d[i_strobe], d[i_land]))
                 problems.append("滑行中的飞机灯光不对（应只有航行+防撞+滑行灯）")
+            if nav_off:
+                problems.append("有地面飞机没开航行灯")
             if nav_off:
                 problems.append("有地面飞机没开航行灯")
 
@@ -659,6 +858,22 @@ def main():
         state["menu_handler"](None, "hud")
         print("    模拟点菜单「座舱浮字」-> 开关=%s" % pi.hud.enabled)
         state["menu_handler"](None, "hud")
+        # 雷达窗口：这台机器没有 imgui 模块，点菜单只该留一行日志、退回去，不许抛异常，
+        # 也不许把开关留在 true（否则每次绘制回调都白试一遍）。
+        if "radar" not in keys:
+            problems.append("菜单里没有「雷达窗口」这一项")
+        state["menu_handler"](None, "radar")
+        print("    模拟点菜单「雷达窗口」-> show_radar=%s（无 imgui 时应自动回落为关）"
+              % pi.show_radar)
+        if pi.show_radar:
+            problems.append("打不开 ImGui 窗口时 show_radar 不该保持 true")
+        dat = pi._radar_data()
+        if not isinstance(dat, dict) or "flights" not in dat or "runways" not in dat:
+            problems.append("_radar_data() 没有返回 flights / runways")
+        else:
+            print("    雷达数据：本场 %s，跑道线段 %d 条，在飞目标 %d 架"
+                  % (dat.get("airport"), len(dat.get("runways") or []),
+                     len(dat.get("flights") or [])))
         # 绘制回调的注册条件：面板和状态行都关掉时，只要标签开着也必须注册，
         # 否则用户把面板一收，3D 里的航班号标签就全没了。
         keep_panel, keep_overlay, keep_hud = pi.show_panel, pi.show_overlay, pi.hud.enabled
@@ -963,8 +1178,8 @@ def main():
     print("    恢复后：master=%s 面板=%s 状态行=%s 浮字=%s TCAS=%s 飞机=%d 绘制回调=%r 菜单=%s(%d 项)"
           % (back["master"], back["panel"], back["overlay"], back["hud"], back["tcas"],
              back["flights"], back["draw_phase"], back["menu"], back["menu_items"]))
-    if not back["menu"] or back["menu_items"] != 20:
-        problems.append("恢复后菜单失效或项数不对（%r / %d 项，应 20 项）"
+    if not back["menu"] or back["menu_items"] != 21:
+        problems.append("恢复后菜单失效或项数不对（%r / %d 项，应 21 项）"
                         % (back["menu"], back["menu_items"]))
     if not back["master"]:
         problems.append("总开关没恢复到 master=True")
@@ -1060,9 +1275,9 @@ def main():
     problems2 = []
     if len(state["instances"]) != 0 or len(state["objects"]) != 0:
         problems.append("停止后没有清理干净")
-    if len(keys) != 20:
-        problems.append("菜单项应为 20 个，实际 %d 个" % len(keys))
-    for need in ("sched", "sched_export", "master_off", "master_on", "tcas"):
+    if len(keys) != 21:
+        problems.append("菜单项应为 21 个（含雷达窗口），实际 %d 个" % len(keys))
+    for need in ("sched", "sched_export", "master_off", "master_on", "tcas", "radar"):
         if need not in keys:
             problems.append("菜单里缺 %s 项" % need)
     for need in ("alt_up", "alt_down", "alt_reset"):
@@ -1112,4 +1327,8 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+
+
 

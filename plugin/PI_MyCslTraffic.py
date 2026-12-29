@@ -41,6 +41,7 @@ from mytraffic import schedule as schedmod        # noqa: E402
 from mytraffic import maplayer as maplayermod    # noqa: E402
 from mytraffic import hud as hudmod              # noqa: E402
 from mytraffic import tcas as tcasmod           # noqa: E402
+from mytraffic import radar as radarmod        # noqa: E402
 
 RELOAD_ITEMS = ("low", "medium", "high", "ultra")
 LEVEL_LABEL = {
@@ -75,9 +76,19 @@ class PythonInterface(object):
         self.show_panel = True
         self.master = True            # 总开关：关掉后整插件静默（飞机清空、所有叠加层关）
         self._master_saved = None
+        # 每帧地面推进的自计时（诊断用：判断卡顿是不是本插件造成的）
+        self._gnd_cost = 0.0
+        self._gnd_cost_max = 0.0
+        self._gnd_calls = 0
+        self._gnd_cost_at = 0.0
 
         self.cfg, self.cfg_source = cfgmod.load_config(self.plugin_dir)
         self.log("[INI] 配置来源 %s，档位 %s" % (self.cfg_source, self.cfg["traffic"].get("level")))
+        # 出场默认关：进游戏先什么都不装，用户点菜单「总开关：恢复全部效果」才动起来。
+        # 多人连飞（VATSIM/IVAO 等）时这插件会抢 AI 机位、抢 TCAS 目标，必须让它默认别开。
+        _gen = self.cfg.get("general") or {}
+        self.start_enabled = bool(_gen.get("start_enabled", False))
+        self._startup_done = False
 
         self.layer = xp_layer.XpLayer(log=self.log)
         self.layer.init()
@@ -90,6 +101,11 @@ class PythonInterface(object):
             self.log("[CSL] 预注册动画 dataref 异常:\n%s" % traceback.format_exc())
 
         self.mgr = trafficmod.TrafficManager(self.plugin_dir, self.cfg, self.layer, log=self.log)
+        # 抢"唯一司机"：重载残留的旧实例就算回调还在，也会在下一秒自动让位
+        try:
+            self.mgr.claim_singleton()
+        except Exception:
+            self.log("[DUP] 单实例登记异常:\n%s" % traceback.format_exc())
         try:
             self.mgr.reload()
         except Exception:
@@ -126,6 +142,23 @@ class PythonInterface(object):
         except Exception:
             self.log("[MAP] 初始化异常:\n%s" % traceback.format_exc())
 
+        # 雷达窗口：以本机为中心、35 nm 同心圆 + 跑道线段 + 目标点/航向线/航班信息。
+        # 和面板同一套 xp_imgui 窗口骨架，但画布是自绘的 draw list（不占文字布局）。
+        _radar_cfg = self.cfg.get("radar", {}) or {}
+        self.radar = radarmod.Radar(
+            log=self.log,
+            radius_nm=float(_radar_cfg.get("radius_nm", 35.0) or 35.0),
+            ring_nm=float(_radar_cfg.get("ring_nm", 5.0) or 5.0),
+            heading_line=bool(_radar_cfg.get("heading_line", True)),
+            show_route=bool(_radar_cfg.get("show_route", True)),
+            max_labels=int(_radar_cfg.get("max_labels", 20) or 20))
+        try:
+            self.radar.init()
+            self.radar.bind(self._radar_data)
+        except Exception:
+            self.log("[RADAR] 初始化异常:\n%s" % traceback.format_exc())
+        self.show_radar = bool(_radar_cfg.get("enable", False))
+
         # 座舱视野里的航班号浮字（三维坐标投影到屏幕，纯绘制，不改任何东西）
         labels_cfg = self.cfg.get("labels", {})
         self.hud = hudmod.Hud(
@@ -158,6 +191,7 @@ class PythonInterface(object):
         if not self.master:
             return False
         return bool(self.show_panel or self.show_overlay
+                    or getattr(self, "show_radar", False)
                     or (getattr(self, "hud", None) is not None and self.hud.enabled)
                     or (getattr(self, "tcas", None) is not None and self.tcas.enabled))
 
@@ -189,6 +223,7 @@ class PythonInterface(object):
                 "hud": bool(getattr(self.hud, "enabled", False)),
                 "maplayer": bool(getattr(self.maplayer, "enabled", False)),
                 "tcas": bool(getattr(self.tcas, "enabled", False)),
+                "radar": bool(getattr(self, "show_radar", False)),
             }
             self.master = False
             n = 0
@@ -200,8 +235,13 @@ class PythonInterface(object):
             self.show_panel = False
             self.show_overlay = False
             self.show_sched_text = False
+            self.show_radar = False
             try:
                 self.panel.hide()
+            except Exception:
+                pass
+            try:
+                self.radar.hide()
             except Exception:
                 pass
             try:
@@ -248,6 +288,12 @@ class PythonInterface(object):
                 self.panel.show()
             except Exception:
                 pass
+        self.show_radar = bool(s.get("radar", False))
+        if self.show_radar:
+            try:
+                self._ensure_radar()
+            except Exception:
+                self.log("[RADAR] 总开关恢复显示异常:\n%s" % traceback.format_exc())
         if self.enabled and self.draw_phase is None:
             self._register_draw()
         try:
@@ -260,12 +306,27 @@ class PythonInterface(object):
         self._build_menu()
         self._register_loop()
         self.enabled = True
+        # 第一次启用按配置决定要不要真的开始装交通（默认 [general] start_enabled = false）。
+        # 关着的时候走的就是总开关那条路径，所以菜单「恢复全部效果」能原样把它开起来。
+        if not self._startup_done and not self.start_enabled and self.master:
+            self._startup_done = True
+            self.log("[INI] 默认启动关闭（[general] start_enabled = false）：这次不装交通、"
+                     "不注册绘制回调。要开就点菜单「总开关：恢复全部效果」")
+            try:
+                self._set_master(False)
+            except Exception:
+                self.log("[INI] 启动时关掉总开关异常:\n%s" % traceback.format_exc())
+        self._startup_done = True
         # 面板/状态行/航班号标签都挂在同一个 draw 回调上
         if self._need_draw():
             self._register_draw()
-        self.log("[INI] 插件已启用，刷新间隔 %.2fs，交通面板 %s"
+        self.log("[INI] 插件已启用，刷新间隔 %.2fs，交通面板 %s，雷达 %s"
                  % (self._interval(),
-                    "开" if (self.show_panel and getattr(self.panel, "ok", False)) else "关"))
+                    "开" if (self.show_panel and getattr(self.panel, "ok", False)) else "关",
+                    "开" if (getattr(self, "show_radar", False)
+                             and getattr(self.radar, "ok", False)) else "关"))
+        self.log("[INI] 提醒：参与多人连飞（VATSIM / IVAO / Swift 等）时务必先关闭本插件，"
+                 "它会和联机交通抢机位与 TCAS 目标")
         return 1
 
     def XPluginDisable(self):
@@ -283,6 +344,10 @@ class PythonInterface(object):
         except Exception:
             pass
         try:
+            self.radar.delete()
+        except Exception:
+            pass
+        try:
             if getattr(self, "maplayer", None):
                 self.maplayer.enabled = False     # 图层本身随地图消失，这里只是停掉绘制
         except Exception:
@@ -297,6 +362,10 @@ class PythonInterface(object):
         self._destroy_menu()
         try:
             self.panel.delete()
+        except Exception:
+            pass
+        try:
+            self.radar.delete()
         except Exception:
             pass
         if self._log_fh:
@@ -346,10 +415,11 @@ class PythonInterface(object):
         # 之前试过"关了之后重建菜单让文字变"，结果 X-Plane 正在处理这个点击时
         # 菜单被销毁，重建出来的菜单收不到点击 —— 用户就说"关了再也开不回来"。
         entries = [("master_off", "总开关：关闭全部效果（清空飞机）"),
-                   ("master_on", "总开关：恢复全部效果")]
+                   ("master_on", "总开关：恢复全部效果（启动）")]
         entries += [(lv, LEVEL_LABEL[lv]) for lv in RELOAD_ITEMS]
         entries += [("reload", "重新载入配置 / CSL 索引"),
                     ("panel", "显示/隐藏交通面板"),
+                    ("radar", "雷达窗口：显示/隐藏（本机为中心，35 NM 同心圆）"),
                     ("overlay", "显示/隐藏屏幕状态行"),
                     ("maplayer", "显示/隐藏地图航班标签"),
                     ("hud", "显示/隐藏座舱浮字"),
@@ -387,6 +457,8 @@ class PythonInterface(object):
                 self._reload_all()
             elif key == "panel":
                 self._toggle_panel()
+            elif key == "radar":
+                self._toggle_radar()
             elif key == "overlay":
                 self._toggle_overlay()
             elif key == "maplayer":
@@ -435,6 +507,16 @@ class PythonInterface(object):
             self.cfg, src = cfgmod.load_config(self.plugin_dir)
             self.mgr.cfg = self.cfg
             self.mgr.reload()
+            try:
+                rc = self.cfg.get("radar", {}) or {}
+                self.radar.configure(
+                    radius_nm=float(rc.get("radius_nm", 35.0) or 35.0),
+                    ring_nm=float(rc.get("ring_nm", 5.0) or 5.0),
+                    heading_line=bool(rc.get("heading_line", True)),
+                    show_route=bool(rc.get("show_route", True)),
+                    max_labels=int(rc.get("max_labels", 20) or 20))
+            except Exception:
+                self.log("[RADAR] 重载参数异常:\n%s" % traceback.format_exc())
             self.log("[UI] 重载完成（%s）：CSL 条目 %d，保底池 %d 条"
                      % (src, len(self.mgr.csl_index.entries), len(self.mgr.fallback_pool)))
         except Exception:
@@ -479,6 +561,76 @@ class PythonInterface(object):
         except Exception:
             self.log("[PANEL] 显示异常:\n%s" % traceback.format_exc())
             return False
+
+    # ------------------------------------------------------------ 雷达窗口
+    def _radar_geom(self):
+        """雷达窗口摆在哪：贴屏幕右侧，宽高来自 ``[radar]`` 配置。
+
+        X-Plane 的窗口几何是 XP 像素坐标、原点在**左下角**：(left, top, right, bottom)。
+        读不到屏幕尺寸时按 1920x1080 摆，至少不会跑到屏幕外看不见。
+        """
+        cfg = self.cfg.get("radar", {}) or {}
+        w = max(240, int(cfg.get("width", 440) or 440))
+        h = max(240, int(cfg.get("height", 500) or 500))
+        try:
+            sw = int(self.layer.read_int("sim/graphics/view/window_width", 0) or 0)
+            sh = int(self.layer.read_int("sim/graphics/view/window_height", 0) or 0)
+        except Exception:
+            sw = sh = 0
+        if sw < 640 or sh < 480:
+            sw, sh = 1920, 1080
+        left = max(20, sw - w - 30)
+        top = max(h + 20, sh - 40)
+        return (left, top, left + w, top - h)
+
+    def _ensure_radar(self, force=False):
+        if not getattr(self, "show_radar", False):
+            return False
+        r = getattr(self, "radar", None)
+        if r is None or not getattr(r, "ok", False):
+            return False
+        try:
+            return bool(r.show(self._radar_geom()))
+        except Exception:
+            self.log("[RADAR] 显示异常:\n%s" % traceback.format_exc())
+            return False
+
+    def _toggle_radar(self):
+        self.show_radar = not bool(getattr(self, "show_radar", False))
+        if self.show_radar:
+            if not self._ensure_radar(force=True):
+                # 打不开窗口就把开关退回去，否则每次绘制回调都会白试一遍
+                self.show_radar = False
+                self.log("[RADAR] 窗口打不开（缺 imgui / xp_imgui），雷达不可用")
+        else:
+            try:
+                self.radar.hide()
+            except Exception:
+                pass
+        if self.enabled and self.draw_phase is None:
+            self._register_draw()
+        self.log("[RADAR] %s（%.0f NM，本机为中心）"
+                 % ("显示" if self.show_radar else "隐藏",
+                    getattr(self.radar, "radius_nm", 35.0)))
+
+    def _radar_data(self):
+        """雷达窗口每帧现取的数据：己机位置、本场跑道线段、在飞目标。"""
+        lat, lon, ok = self._player_position()
+        r = self.mgr.last_report or {}
+        icao = r.get("airport")
+        block = (self.sched.data or {}).get(icao) or {}
+        hour = r.get("hour")
+        if hour is None:
+            hour = self._local_hour()
+        hour = float(hour) % 24.0
+        return {
+            "lat": lat if ok else None, "lon": lon if ok else None,
+            "airport": icao,
+            "level": self.cfg["traffic"].get("level"),
+            "clock": "%02d:%02d" % (int(hour), int((hour - int(hour)) * 60)),
+            "flights": self.mgr.radar_items(),
+            "runways": radarmod.runway_segments(block),
+        }
 
     def _open_sched(self):
         """打开进离港时刻表：优先面板的「时刻表」页，面板不可用就摊在屏幕上。"""
@@ -652,7 +804,8 @@ class PythonInterface(object):
         if cache.get("key") != key:
             try:
                 rows, rwy = self.sched.build(
-                    icao, self.mgr.pool_flights(icao), date_str, now_min, wind_dir, wind_kts)
+                    icao, self.mgr.pool_flights(icao), date_str, now_min, wind_dir, wind_kts,
+                    routes=self.cfg.get("routes"))
             except Exception:
                 self.log("[SCH] 生成时刻表异常:\n%s" % traceback.format_exc())
                 rows, rwy = [], {}
@@ -705,7 +858,8 @@ class PythonInterface(object):
         now_min = int(self._local_hour() * 60) % (24 * 60)
         wind_dir, wind_kts = self.layer.read_wind()
         rows, rwy = self.sched.build(
-            icao, self.mgr.pool_flights(icao), date_str, now_min, wind_dir, wind_kts)
+            icao, self.mgr.pool_flights(icao), date_str, now_min, wind_dir, wind_kts,
+            routes=self.cfg.get("routes"))
         out_dir = os.path.join(self.plugin_dir, "logs")
         try:
             os.makedirs(out_dir, exist_ok=True)
@@ -752,12 +906,13 @@ class PythonInterface(object):
                           % (v["icao"], v.get("date") or "", int(v.get("total") or 0),
                              v.get("wind") or "-", v.get("rwy_arr") or "-",
                              v.get("rwy_dep") or "-"))
-            xp.drawString(dim, 40, y0 + 42, "TIME   A/D  CALLSIGN   TYPE   RWY   STATUS")
+            xp.drawString(dim, 40, y0 + 42,
+                          "TIME   A/D  CALLSIGN   TYPE   ROUTE       RWY   STATUS")
             y = y0
             for r in (v.get("rows") or []):
-                line = "%s  %s   %-8s   %-5s  %-4s  %s" % (
+                line = "%s  %s   %-8s   %-5s  %-10s  %-4s  %s" % (
                     r["hhmm"], "A" if r["kind"] == "ARR" else "D", r["callsign"],
-                    r["ac"], r["rwy"] or "--",
+                    r["ac"], r.get("route") or "-", r["rwy"] or "--",
                     self._SCHED_STATUS_EN.get(r["status"], r["status"]))
                 xp.drawString(white, 40, y, line)
                 y -= 18
@@ -806,20 +961,82 @@ class PythonInterface(object):
             return 0.5
 
     def _register_loop(self):
+        self._unregister_loop()       # 先清一遍，避免重复注册同一回调（重复注册会每帧跑两遍）
         try:
             xp.registerFlightLoopCallback(self.flight_loop_cb, self._interval(), 0)
         except Exception:
             self.log("[LOOP] 注册主循环失败:\n%s" % traceback.format_exc())
+        # 第二条：每帧推进正在滑行的飞机。
+        # 主循环 0.5 秒一次是为了"选航班、打分、控数量"，那是重活；
+        # 位置如果只跟着它更新，滑行就会半秒一跳，看着一顿一顿。
+        # 注意 SDK 的规则：间隔 0 = 不调用（未激活），负数才是"隔几个循环调用一次"，
+        # -1 = 下一个循环就调，也就是每帧。这里传 0 过，结果这条循环一次都没跑过。
+        try:
+            xp.registerFlightLoopCallback(self.ground_loop_cb, -1.0, 0)
+        except Exception:
+            self.log("[LOOP] 注册滑行循环失败:\n%s" % traceback.format_exc())
 
     def _unregister_loop(self):
         try:
             xp.unregisterFlightLoopCallback(self.flight_loop_cb, 0)
         except Exception:
             pass
+        try:
+            xp.unregisterFlightLoopCallback(self.ground_loop_cb, 0)
+        except Exception:
+            pass
+
+    def ground_loop_cb(self, since_last, total, counter, refcon):
+        """每帧推进地面滑行（返回 -1.0 = 下一个循环继续被调用）。
+
+        只做"把已经在滑的几架往前挪"，没人在滑、总开关关着、插件被停用都直接返回，
+        不给模拟器添负担。顺手量一下自己这一下花了多久：万一真机上平均耗时超过
+        0.3 ms，就在日志里报一行——那说明卡顿是本插件自己造成的，不该再猜别的原因。
+
+        返回值必须是负数：SDK 里返回 0 的意思是"以后别再调我了"（回调只是停在
+        未激活状态、并不注销），总开关关一次就再也醒不过来。
+        """
+        if not self.enabled or not self.master:
+            return -1.0
+        if getattr(self.mgr, "duplicate", False):
+            # 另一个实例正在跑：本实例彻底闭嘴，一架都不写（否则两个司机抢同一架）
+            self.enabled = False
+            self.master = False
+            self.log("[DUP] 本实例已让位（不再写任何飞机），由另一个实例独占")
+            return -1.0
+        t0 = time.perf_counter()
+        try:
+            moved = self.mgr.tick_ground()
+        except Exception:
+            self.log("[GATE] 每帧推进滑行异常:\n%s" % traceback.format_exc())
+            moved = 0
+        try:
+            # 天上那些"路过的"也走同一套：每帧一小步，而不是半秒跳一次
+            moved += self.mgr.tick_air()
+        except Exception:
+            self.log("[GATE] 每帧推进空中航班异常:\n%s" % traceback.format_exc())
+        cost = (time.perf_counter() - t0) * 1000.0
+        self._gnd_cost += cost
+        self._gnd_calls += 1
+        if not self._gnd_cost_at:
+            self._gnd_cost_at = t0
+        elif t0 - self._gnd_cost_at >= 30.0:
+            avg = self._gnd_cost / max(1, self._gnd_calls)
+            if avg >= 0.3:
+                self.log("[GATE] 每帧推进回调平均 %.2f ms / %d 次（30 秒），"
+                         "单次最慢 %.2f ms——超过 0.3 ms 说明卡顿出在本插件"
+                         % (avg, self._gnd_calls, self._gnd_cost_max))
+            self._gnd_cost = 0.0
+            self._gnd_calls = 0
+            self._gnd_cost_max = 0.0
+            self._gnd_cost_at = t0
+        if cost > self._gnd_cost_max:
+            self._gnd_cost_max = cost
+        return -1.0
 
     def flight_loop_cb(self, since_last, total, counter, refcon):
         if not self.enabled:
-            return 0
+            return -1.0      # 必须返回负数：返回 0 等于"以后别再调我"，会再也醒不过来
         try:
             self._tick()
         except Exception:
@@ -857,8 +1074,10 @@ class PythonInterface(object):
         for cs, r in list(flights.items())[:3]:
             f = r.get("flight") or {}
             pos = r.get("pos") or (plat, plon)
-            alt_ft = float(f.get("alt_ft") or 0.0)
-            if f.get("state") == "gate":
+            # 正在起降循环里的那几架，高度在状态机里（r["alt_ft"]）；flight 里的
+            # alt_ft 是池里的原始值，拿它打日志会看出"一直不降"的假象。
+            alt_ft = float(r.get("alt_ft", f.get("alt_ft") or 0.0) or 0.0)
+            if f.get("state") == "gate" and r.get("alt_ft") is None:
                 g = self.mgr._ground_alt(pos[0], pos[1])
                 if g is not None:
                     alt_ft = g + float(f.get("alt_agl_ft") or 0.0)
@@ -965,6 +1184,10 @@ class PythonInterface(object):
         # 面板不可用时的兜底：把时刻表直接写在屏幕上（纯 ASCII，绝不依赖 imgui）
         if self.show_sched_text:
             self._draw_sched_text(620)
+        # 雷达：窗口内容由 xp_imgui 的窗口绘制回调每帧自己画，这里只保证窗口存在
+        if getattr(self, "show_radar", False):
+            if getattr(self, "radar", None) is not None and self.radar.win is None:
+                self._ensure_radar()
         # TCAS 目标必须每帧喂（X-Plane 对 10 帧没更新的目标直接丢弃），
         # 所以放在这个每帧都会跑的回调里，而不是 0.5 秒一次的 _tick 里
         if getattr(self, "tcas", None) and self.tcas.enabled:

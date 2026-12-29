@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import traceback
@@ -48,6 +49,42 @@ def main():
         assert app.vars["callsign"].get(), "表单没回填"
         app.apply_form()
 
+        # 起讫：池里自带的一对能回填到表单、改了能写回、列表有航线列、灰字说出方位、预览跟着变
+        idx = next(i for i, f in enumerate(app.pool["flights"])
+                   if (f.get("state") or "") == "approach")
+        app._refresh_tree()
+        app.tree.selection_set(str(idx))
+        app.on_select()
+        assert app.vars["dep_icao"].get() == app.pool["flights"][idx]["dep_icao"], "起飞机场没回填"
+        assert app.vars["arr_icao"].get() == "ZUUU", app.vars["arr_icao"].get()
+        assert app.vars["dep_icao"].get() in ed.AIRPORT_CODES, app.vars["dep_icao"].get()
+        app.vars["dep_icao"].set("zbad")          # 故意写小写，保存要自动大写
+        app.vars["arr_icao"].set("ZUUU")
+        app.apply_form()
+        leg = app.pool["flights"][idx]
+        assert (leg["dep_icao"], leg["arr_icao"]) == ("ZBAD", "ZUUU"), leg
+        vals = app.tree.item(str(idx), "values")
+        assert "ZBAD-ZUUU" in vals, vals
+        geo = app.geo_var.get()
+        assert "航线" in geo and "ZBAD-ZUUU" in geo, geo
+        r_leg = ed.poolmod.resolve_position(leg, "ZUUU", ed.TABLE, ed.CFG.get("routes"))
+        # 进近机的位置只认跑道，不认起飞机场：改起飞机场只会换名字/时刻，
+        # 飞机该在哪条五边上就还在哪条五边上（池里存的就是这条航向）。
+        _stored = float(app.pool["flights"][idx]["bearing"])
+        assert abs(((r_leg["bearing"] - _stored) + 540.0) % 360.0 - 180.0) < 2.0, \
+            (r_leg["bearing"], _stored)
+        _rwy = json.load(open(os.path.join(ROOT, "plugin", "data", "runways.json"),
+                             encoding="utf-8"))["ZUUU"]["runways"]
+        _long = max(_rwy, key=lambda r: r["length_m"])
+        _want = (_long["ends"][0]["hdg"] + 180.0) % 360.0      # 主用跑道的五边方向
+        assert abs(((r_leg["bearing"] - _want) + 540.0) % 360.0 - 180.0) < 8.0, \
+            (r_leg["bearing"], _want)
+        app.run_preview()
+        ptext = app.preview_text.get("1.0", "end")
+        lines = ptext.splitlines()
+        assert "航线" in ptext, ptext[:300]
+        assert sum(1 for ln in lines if ("-ZUUU" in ln or "ZUUU-" in ln)) >= 5, ptext[:600]
+
         # 新增一条，再预览
         n0 = len(app.pool["flights"])
         app.add_flight()
@@ -62,8 +99,9 @@ def main():
         new_rows = app.pool["flights"][-6:]
         assert all(r.get("note") == "随机填充" for r in new_rows), new_rows[:2]
         assert len({r["callsign"] for r in app.pool["flights"]}) == after, "填充后呼号有重复"
-        assert all(not e for e in (
-            issue for f in new_rows for issue in ed.poolmod.validate(f, "ZUUU"))), "填充数据校验不过"
+        bad = [(f["callsign"], f.get("state"), e)
+               for f in new_rows for e in ed.poolmod.validate(f, "ZUUU")]
+        assert not bad, bad[:4]
         # 清空重建也要能用
         rebuilt = app._apply_fill(4, ["gate"], True, 9)
         assert rebuilt == 4 and len(app.pool["flights"]) == 4, (rebuilt, len(app.pool["flights"]))

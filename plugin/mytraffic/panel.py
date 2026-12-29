@@ -236,9 +236,12 @@ class Panel(object):
         if not flights:
             ig.text("(no aircraft right now)")
         for f in flights[:15]:
-            line = "%s  %s %s  %s  %.1f nm" % (
+            line = "%s  %s %s  %s" % (
                 f["callsign"], f["airline"], f["type"],
-                STATE_LABEL.get(f["state"], f["state"]), f["dist_nm"])
+                STATE_LABEL.get(f["state"], f["state"]))
+            if f.get("route"):
+                line += "  " + f["route"]      # 起飞机场-到达机场（ASCII，面板字体没有箭头）
+            line += "  %.1f nm" % f["dist_nm"]
             if f["cn"]:
                 ig.text_colored(line, 1.0, 0.84, 0.36, 1.0)   # 国内航司高亮
             else:
@@ -280,9 +283,10 @@ class Panel(object):
             ig.text("(no movements in this window)")
             return
         for r in rows:
-            line = "%s %s %-8s %-4s %-3s %s" % (
+            line = "%s %s %-8s %-4s %-10s %-3s %s" % (
                 r["hhmm"], KIND_TAG.get(r["kind"], "?"), r["callsign"], r["ac"],
-                r["rwy"] or "--", STATUS_EN.get(r["status"], r["status"]))
+                r.get("route") or "-", r["rwy"] or "--",
+                STATUS_EN.get(r["status"], r["status"]))
             if r.get("cn"):
                 ig.text_colored(line, 1.0, 0.84, 0.36, 1.0)
             else:

@@ -1,5 +1,12 @@
 # MyCslTraffic 配置（改完在 X-Plane 菜单里点「重新载入配置」即可生效）
 
+[general]
+start_enabled = false            # false = 进游戏默认不启动：不装飞机、不弹面板、不注册绘制回调，
+                                 #         要飞的时候点菜单「总开关：恢复全部效果」才真正开始
+                                 # true  = 老行为，加载即启动
+                                 # 【重要】参与多人连飞（VATSIM / IVAO / Swift 等）时务必保持 false 并关闭本插件：
+                                 # 它会占 AI 机位、可能抢 TCAS 交通目标，和联机交通叠加会互相打架
+
 [traffic]
 level = "medium"                 # low / medium / high / ultra
 min_keep = 5                     # 保底架数，不足由 fallback_pool.json 补
@@ -7,6 +14,11 @@ update_interval_sec = 0.5        # 刷新间隔，觉得卡就调到 1.0
 max_instances_hard = 35          # 硬上限，任何档位都不会超过
 airport_detect_nm = 15.0         # 距机场多近算"在该机场"
 only_when_near_airport = false   # true = 远离所有机场时不显示交通
+gear_down_agl_ft = 3000.0        # 进近：离地低于这个高度就放起落架 + 襟翼、开着陆灯（英尺 AGL）
+                                 # 国内口径：不早于距跑道入口 8 NM；截获下滑道高度 <3000 ft AFE 时
+                                 # 以"下滑道动 / 8 NM"先到者为准。3 000 ft ≈ 9.4 NM（ZUUU）
+gear_up_agl_ft = 250.0           # 起飞：抬轮后确认正爬升率就收轮，这里给离地门限（英尺 AGL）
+                                 # 真机常见 100~500 ft；改小 = 收得更早
 gate_nearby = true               # true = 地面飞机停到"离你最近的空机位"
                                  #        你站在哪片停机坪，飞机就停在你眼前的廊桥位上
                                  #        false = 用池里写死的机位（可能落到航站楼另一头 1.5 km 外，看不到）
@@ -35,6 +47,8 @@ turn_dps = 25.0                  # 角速度上限（度/秒），防止半径�
 lookahead_m = 8.0                # 追点前视距离（米），越小贴线越紧
 taxi_m = 300.0                   # 接上滑行线后走多远（米）
 taxi_mps = 2.5                   # 滑行速度（约 5 节）
+depart_taxi_mps = 6.5            # 去起飞时从廊桥滑到跑道口按约 13 节走
+arrive_taxi_mps = 7.0            # 落地脱离跑道后滑进机位按约 14 节走
 
 [traffic.levels]
 low = 5
@@ -54,6 +68,15 @@ low = 5
 medium = 9
 high = 12
 ultra = 15
+
+[traffic.approach_quota]         # 每档"至少"几架在进近（落地循环的候选池）
+                                 # 五边按 3 NM 一架铺开，进近机铺到 5~20 NM，容易被近处的
+                                 # 地面/过境机挤出名额；只剩一两架时前机一落地、后机一复飞，
+                                 # 跑道就没人可放了（日志里"[CYCLE] 可以进场的都在复飞"）
+low = 3
+medium = 4
+high = 5
+ultra = 6
 
 
 [traffic.gate_far]               # 中档及以上：分几架停到离你几百米外的机位上
@@ -117,9 +140,19 @@ reload_on_start = true
 dir = "flight_pools"
 fallback_file = "fallback_pool.json"
 
+[routes]                         # 起讫机场：每架 AI 知道自己从哪来、到哪去
+enable = true                    # false = 完全不看起讫，方位回到纯随机（对比用）
+affect_bearing = true           # true = 进近航班从"起飞机场"那一侧进场，离场航班朝"到达机场"方向走
+                                # false = 只记录/显示起讫，方位仍按池里手填的 bearing
+auto_for_legacy = true          # true = 池里没填起讫的老条目按呼号派生一对机场
+                                #   只用来算方位，不改池文件；同一呼号永远是同一对
+                                # 改完这几行 → 菜单「重新载入配置」生效，不用重启
+
 [motion]
-enable = false                   # 基础版保持静态；true 则按航向缓慢漂移
-max_drift_nm = 8.0               # 漂移到离原点这么远时拉回原点
+enable = true                    # 天上的飞机真的在飞（每帧一小步，不是半秒一跳）；
+                                 # 关掉 = 整片天空静止（排查时用）
+max_drift_nm = 8.0               # 旧版"漂这么远就拉回原点"用的，现在不再回弹：
+                                 # 飞出 [circuit] despawn_nm 就回收，过一会儿从池里重新出现
 
 [tcas]
 # 把 AI 飞机喂成 X-Plane 的 TCAS 交通目标（G1000 / 地图 / 交通仪表上能看到，
@@ -130,6 +163,31 @@ max_drift_nm = 8.0               # 漂移到离原点这么远时拉回原点
 enable = false
 # 只写 mode C / GND 应答机模式，不写 TA/RA：不会给你的 TCAS 下发 descend/climb 指令。
 # 上限 63 个目标（X-Plane 接口上限），按离你由近到远取。
+
+[radar]
+# 雷达窗口：以**本机**为中心的方形画布，正北朝上。
+# 半径 35 nm 铺满半个画布，同心圆每 5 nm 一圈（5/10/…/35 共 7 圈），
+# 跑道用两端点连成线段，每个 AI 目标画点 + 18 px 航向线 + 呼号/高度/航线。
+# 菜单里「雷达窗口：显示/隐藏」可以随时开，无需重启（无需重新载入配置）。
+enable = false                   # 默认不弹窗
+radius_nm = 35.0                 # 画布半径（海里）
+ring_nm = 5.0                    # 同心圆间隔（海里）
+width = 440                      # 窗口宽（XP 像素）
+height = 500                     # 窗口高（含表头两行 + 底部一行说明）
+heading_line = true              # 每个目标的航向线（关掉只剩点 + 字）
+show_route = true                # 第三行写航线（ZUUU-ZULI）；关掉只留呼号 + 高度
+max_labels = 20                  # 最多给几个目标写字，多了会糊成一团
+
+[circuit]
+# 起降循环：让机场真的"有飞机落下来、有飞机飞起来"。
+#   · 进近：沿跑道延长线 3° 下滑 → 接地 → 减速滑跑 → 脱离跑道 → 沿滑行道滑到机位停住
+#   · 离场：机位推出 → 滑到跑道口 → 对正 → 滑跑 → 抬轮 → 爬升，离机场 despawn_nm 后销毁
+# 同一时刻只允许一架飞机占用跑道（没有排队/ATC），这是刻意保持轻量的简化。
+# 需要 apt.dat 抽出来的跑道数据（data/runways.json，14 个机场 41 条跑道）。
+enable = true                    # 想关掉整套起降，把这里改 false
+despawn_nm = 40.0                # 离机场多远销毁（海里）
+gap_s = 12.0                     # 一次起降结束后隔几秒放下一架
+approach_speed_kt = 190.0        # 五边前段的进近速度（节）
 
 [log]
 verbose = true

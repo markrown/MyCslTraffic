@@ -38,7 +38,8 @@ mgr = trafficmod.TrafficManager(PLUGIN, cfg, FakeXp(), log=lambda s: None)
 ctx = {
     "hour": 18.0, "lat": LAT, "lon": LON, "limit": 15, "min_keep": 5,
     "range_enable": True, "range_strict": False, "range_nm": 12.0, "hard_cut_nm": 20.0,
-    "gate_quota": 6, "gate_cap": 9, "scoring": cfg["scoring"], "csl_match_fn": None,
+    "gate_quota": 6, "gate_cap": 9, "approach_quota": 4,
+    "scoring": cfg["scoring"], "csl_match_fn": None,
     "airport_icao": ICAO, "airport_table": table,
 }
 sel, rep = poolmod.select_flights(pool_flights, fallback, ctx)

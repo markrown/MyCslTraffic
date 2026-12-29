@@ -30,6 +30,8 @@ import fill as fillmod                      # noqa: E402
 POOL_DIR = os.path.join(PLUGIN, "flight_pools")
 CFG, _CFG_SRC = cfgmod.load_config(PLUGIN)
 TABLE = ap.load_airports(os.path.join(PLUGIN, "data", "airport_list.json"))
+# 起讫机场的下拉：就是机场表里这批国内主流机场（和运行时校验用同一份表）
+AIRPORT_CODES = sorted(TABLE)
 
 STATE_ITEMS = ["approach", "departure", "gate", "overfly"]
 STATE_TEXT = {"approach": "进近", "departure": "离场", "gate": "停机位", "overfly": "飞越"}
@@ -153,9 +155,9 @@ class Editor(object):
         left = ttk.Frame(body)
         body.add(left, weight=3)
 
-        cols = ("callsign", "airline", "type", "state", "hours", "pos", "alt", "cn", "on")
-        heads = ("呼号", "航司", "机型", "状态", "时段", "定位", "高度ft", "国内", "启用")
-        widths = (86, 52, 50, 52, 54, 104, 54, 36, 36)
+        cols = ("callsign", "airline", "type", "route", "state", "hours", "pos", "alt", "cn", "on")
+        heads = ("呼号", "航司", "机型", "航线", "状态", "时段", "定位", "高度ft", "国内", "启用")
+        widths = (86, 52, 50, 92, 52, 54, 100, 50, 36, 36)
         self.tree = ttk.Treeview(left, columns=cols, show="headings", selectmode="browse")
         for c, h, w in zip(cols, heads, widths):
             self.tree.heading(c, text=h)
@@ -185,13 +187,14 @@ class Editor(object):
         self.vars = {}
         self.widgets = {}
 
-        def add_row(parent, label, key, width=13, kind="entry", values=None):
+        def add_row(parent, label, key, width=13, kind="entry", values=None, editable=False):
             row = ttk.Frame(parent)
             row.pack(fill="x", pady=2)
             ttk.Label(row, text=label, width=9).pack(side="left")
             if kind == "combo":
                 var = tk.StringVar()
-                w = ttk.Combobox(row, textvariable=var, values=values, width=width, state="readonly")
+                w = ttk.Combobox(row, textvariable=var, values=values, width=width,
+                                 state="normal" if editable else "readonly")
             else:
                 var = tk.StringVar()
                 w = ttk.Entry(row, textvariable=var, width=width)
@@ -203,6 +206,11 @@ class Editor(object):
         add_row(form, "呼号", "callsign")
         add_row(form, "航司码", "airline_icao")
         add_row(form, "机型", "ac_type")
+        # 起讫机场：填了之后进近/离场的方位由它们决定（下拉可点，也能直接敲 ICAO）
+        add_row(form, "起飞", "dep_icao", width=10, kind="combo",
+                values=AIRPORT_CODES, editable=True)
+        add_row(form, "到达", "arr_icao", width=10, kind="combo",
+                values=AIRPORT_CODES, editable=True)
         add_row(form, "状态", "state", kind="combo", values=[STATE_TEXT[s] for s in STATE_ITEMS])
         add_row(form, "时段", "hours")   # 输入 "7-22" 或 "0-24"
 
@@ -366,8 +374,13 @@ class Editor(object):
             else:
                 pos = "%.3f,%.3f" % (f.get("lat", 0), f.get("lon", 0))
                 alt = "%.0f" % f.get("alt_ft", 0)
+            dep = str(f.get("dep_icao") or "")
+            arr = str(f.get("arr_icao") or "")
+            # 地面那架锚定本场（本场-下一站），不然会显示成"来处-去处"像是别人在起飞
+            route = poolmod.route_label(f, self.pool.get("airport_icao") or "") or "-"
             self.tree.insert("", "end", iid=str(i), values=(
                 f.get("callsign", ""), f.get("airline_icao", ""), f.get("ac_type", ""),
+                route,
                 STATE_TEXT.get(f.get("state"), f.get("state")),
                 "%d-%d" % (f.get("active_hour_start", 0), f.get("active_hour_end", 24)),
                 pos, alt,
@@ -389,6 +402,8 @@ class Editor(object):
         self.vars["callsign"].set(f.get("callsign", ""))
         self.vars["airline_icao"].set(f.get("airline_icao", ""))
         self.vars["ac_type"].set(f.get("ac_type", ""))
+        self.vars["dep_icao"].set(f.get("dep_icao", ""))
+        self.vars["arr_icao"].set(f.get("arr_icao", ""))
         self.vars["state"].set(STATE_TEXT.get(f.get("state"), "飞越"))
         self.vars["hours"].set("%d-%d" % (f.get("active_hour_start", 0), f.get("active_hour_end", 24)))
         self.anchor_var.set("相对机场" if f.get("anchor") == "airport" else "绝对坐标")
@@ -412,12 +427,36 @@ class Editor(object):
         if not item:
             self.geo_var.set("")
             return
-        resolved = poolmod.resolve_position(f, icao, TABLE)
+        rc = poolmod.routes_cfg(CFG.get("routes"))
+        # 和游戏里同一套换算：起讫会先改写方位，落点再按改写后的方位算
+        resolved = poolmod.resolve_position(f, icao, TABLE, rc)
         rel = ap.haversine_nm(item[2], item[3], resolved["lat"], resolved["lon"])
-        self.geo_var.set(
-            "机场参考 %s %.3f, %.3f 标高 %d ft  →  实际落点 %.4f, %.4f，距机场参考点 %.1f nm，海拔 %.0f ft"
-            % (icao, item[2], item[3], item[4], resolved["lat"], resolved["lon"],
-               rel, resolved["alt_ft"]))
+        text = ("机场参考 %s %.3f, %.3f 标高 %d ft  →  实际落点 %.4f, %.4f，"
+                "距机场参考点 %.1f nm，海拔 %.0f ft"
+                % (icao, item[2], item[3], item[4], resolved["lat"], resolved["lon"],
+                   rel, resolved["alt_ft"]))
+        dep = resolved.get("dep_icao") or ""
+        arr = resolved.get("arr_icao") or ""
+        src = resolved.get("route_src") or ""
+        if dep and arr:
+            how = {"pool": "池里填的", "auto": "按呼号自动配的"}.get(src, "")
+            label = poolmod.route_label(resolved, icao) or ("%s-%s" % (dep, arr))
+            if str(resolved.get("state") or "") == "gate":
+                text += ("\n停场过站：从 %s 来，下一段 %s-%s（列表显示的是下一段）；"
+                         "时刻表里到场、离场各一班。方位不受航线影响（由机位决定）"
+                         % (dep, icao, arr))
+            else:
+                text += ("\n航线 %s（%s）→ 方位 %.0f°、航向 %.0f°"
+                         % (label, how, resolved.get("bearing", 0.0),
+                            resolved.get("heading", 0.0)))
+            if src == "auto":
+                text += "；把「起飞/到达」填上就固定下来，并写进池文件"
+            elif str(resolved.get("state") or "") in ("approach", "departure") \
+                    and rc["affect_bearing"] and f.get("anchor") == "airport":
+                text += "；方位由航线接管，下面「方位/航向」两个框这时不生效"
+        else:
+            text += "\n还没填起讫：方位按下面「方位/航向」手填的值"
+        self.geo_var.set(text)
 
     def apply_form(self):
         if not (0 <= self.current_index < len(self.pool["flights"])):
@@ -430,6 +469,8 @@ class Editor(object):
             "callsign": self.vars["callsign"].get().strip().upper(),
             "airline_icao": self.vars["airline_icao"].get().strip().upper(),
             "ac_type": self.vars["ac_type"].get().strip().upper(),
+            "dep_icao": self.vars["dep_icao"].get().strip().upper(),
+            "arr_icao": self.vars["arr_icao"].get().strip().upper(),
             "state": state,
             "heading": _num(self.vars["heading"].get(), 0),
             "speed_kts": _num(self.vars["speed_kts"].get(), 0),
@@ -631,7 +672,8 @@ class Editor(object):
         made = fillmod.random_flights(
             icao, set(existing), n, states=states, pairs=pairs, seed=seed,
             airport_row=TABLE.get(icao),
-            prefer_airlines=existing_airlines | set(fillmod.CN_MAJOR))
+            prefer_airlines=existing_airlines | set(fillmod.CN_MAJOR),
+            table=TABLE)
         if not made:
             self.set_status("没生成出航班：素材里没有可用的航司机型组合")
             return 0
@@ -716,6 +758,9 @@ class Editor(object):
             "呼号：3 字航司码 + 航班号，如 CCA4101\n"
             "航司码：2~3 位，可写 CA / CCA / 3U\n"
             "机型：ICAO 机型码，如 B738 / A320 / A21N / A333\n"
+            "起飞 / 到达：起讫机场 ICAO（下拉里那批国内主流机场）\n"
+            "  填了之后：进近航班从起飞机场那一侧进场，离场航班朝到达机场方向走；\n"
+            "  留空则方位仍按下面手填的「方位/航向」（老池就是这样，游戏里会按呼号补一对）\n"
             "状态：进近 approach / 离场 departure / 停机位 gate / 飞越 overfly\n"
             "时段：模拟时间的小时区间，如 7-22，跨零点写 22-3\n"
             "相对机场：方位 0=正北顺时针，距离海里，离地高度英尺\n"
@@ -768,6 +813,7 @@ class Editor(object):
             "hard_cut_nm": float(CFG["range"].get("hard_cut_nm", 20.0)),
             "scoring": CFG["scoring"], "csl_match_fn": matcher,
             "airport_icao": preview_icao, "airport_table": TABLE,
+            "routes": CFG.get("routes"),
         }
         selected, rep = poolmod.select_flights(self.pool["flights"], fb_flights, ctx)
         ground = sum(1 for f in selected if (f.get("state") or "") == "gate")
@@ -782,16 +828,20 @@ class Editor(object):
                         rep["filled_by_fallback"], len(selected), ground,
                         ctx["gate_quota"]))
         lines.append("-" * 78)
-        lines.append("%-9s %-5s %-5s %-9s %7s %8s %7s %s"
-                     % ("呼号", "航司", "机型", "状态", "距离nm", "高度ft", "得分", "模型"))
+        lines.append("%-9s %-5s %-5s %-9s %-10s %7s %8s %7s %s"
+                     % ("呼号", "航司", "机型", "状态", "航线", "距离nm", "高度ft", "得分", "模型"))
         for f in selected:
-            resolved = poolmod.resolve_position(f, preview_icao, TABLE)
-            dist = ap.haversine_nm(lat, lon, resolved["lat"], resolved["lon"])
-            sc, _d, matched = poolmod.score_flight(resolved, ctx)
-            lines.append("%-9s %-5s %-5s %-9s %7.1f %8.0f %7.1f %s"
+            # selected 里的已经是换算过位置的那一份（和游戏里给实例的是同一份），
+            # 所以这里不再重算一遍：预览显示的方位 / 距离 / 得分就是进游戏看到的值
+            dist = ap.haversine_nm(lat, lon, f["lat"], f["lon"])
+            sc, _d, matched = poolmod.score_flight(f, ctx)
+            dep = f.get("dep_icao") or ""
+            arr = f.get("arr_icao") or ""
+            route = poolmod.route_label(f, preview_icao) or "-"
+            lines.append("%-9s %-5s %-5s %-9s %-10s %7.1f %8.0f %7.1f %s"
                          % (f["callsign"], f["airline_icao"], f["ac_type"],
-                            STATE_TEXT.get(f["state"], f["state"]), dist,
-                            resolved["alt_ft"], sc,
+                            STATE_TEXT.get(f["state"], f["state"]), route, dist,
+                            f["alt_ft"], sc,
                             "有" if matched else "缺（跳过）"))
         if len(selected) < 5:
             lines.append("")

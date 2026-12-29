@@ -13,6 +13,11 @@ import os
 
 # ---------------------------------------------------------------- 默认配置
 DEFAULTS = {
+    "general": {
+        # 出厂默认不启动：进游戏先什么都不装，用户点菜单「总开关：恢复全部效果」才动。
+        # 多人连飞（VATSIM/IVAO 等）时这插件会和联机交通抢机位/TCAS，必须让它默认关着。
+        "start_enabled": False,
+    },
     "traffic": {
         "level": "medium",              # low / medium / high / ultra
         "min_keep": 5,                  # 保底数量：不足则用 fallback 池补
@@ -42,6 +47,8 @@ DEFAULTS = {
             "lookahead_m": 8.0,         # 追点前视距离（米）
             "taxi_m": 300.0,            # 接上滑行线后走多远（米）
             "taxi_mps": 2.5,            # 滑行速度（约 5 节）
+        "depart_taxi_mps": 6.5,     # 去起飞时滑几公里，按约 13 节走（不然要滑二十分钟）
+        "arrive_taxi_mps": 7.0,     # 落地脱离后滑进机位，按约 14 节走
         },
         "gate_quota": {                 # 每档至少保证几架停在机场地面（用 apt.dat 真实机位）
             "low": 4,
@@ -91,6 +98,28 @@ DEFAULTS = {
         # 由用户自己决定要不要开（菜单里一键切）。
         "enable": False,
     },
+    "radar": {
+        # 雷达窗口：以本机为中心、正北朝上的方形画布。
+        # 半径 35 nm 铺满半个画布，同心圆每 ring_nm 一圈（5 nm → 5/10/…/35 共 7 圈）。
+        "enable": False,                # 默认不弹窗，菜单里一键打开
+        "radius_nm": 35.0,              # 画布半径（海里）
+        "ring_nm": 5.0,                 # 同心圆间隔（海里）
+        "width": 440,                   # 窗口宽（XP 像素）
+        "height": 500,                  # 窗口高（含两行表头 + 一行说明）
+        "heading_line": True,           # 每个目标画一条 18 px 的航向线
+        "show_route": True,             # 第三行标注显示航线（ZUUU-ZULI）
+        "max_labels": 20,               # 最多给几个目标写字（多了会糊）
+    },
+    "circuit": {
+        # 起降循环：让用户真的看到"落地"和"起飞"。
+        # 进近沿跑道延长线 3° 下来 → 接地 → 减速滑跑 → 脱离 → 滑到机位停住；
+        # 离场从机位推出 → 滑到跑道口 → 对正 → 滑跑 → 抬轮 → 爬出去 despawn_nm 消失。
+        # 同一时刻只允许一架占跑道（没有排队/ATC，简化实现）。
+        "enable": True,
+        "despawn_nm": 40.0,             # 离机场这么远就销毁（用户定 40 海里）
+        "gap_s": 12.0,                  # 一次起降结束后隔几秒再放下一架
+        "approach_speed_kt": 190.0,     # 五边前段巡航进近速度
+    },
     "scoring": {
         "cn_airline_bonus": 40,
         "state_bonus": {
@@ -118,6 +147,12 @@ DEFAULTS = {
     "pool": {
         "dir": "flight_pools",
         "fallback_file": "fallback_pool.json",
+    },
+    "routes": {
+        # 起讫机场：每条航班知道自己从哪来、到哪去
+        "enable": True,             # False = 完全不看起讫（方位回到纯随机）
+        "affect_bearing": True,     # True = 进近/离场的方位由起讫决定
+        "auto_for_legacy": True,    # 池里没填起讫时按呼号派生（只算方位，不改池文件）
     },
     "log": {
         "verbose": True,

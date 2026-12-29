@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""生成航班池 JSON（可以重复跑，覆盖 flight_pools/*.json）。
+r"""生成航班池 JSON（可以重复跑，覆盖 flight_pools/*.json）。
 
 为什么用脚本而不是手写 JSON：
 - 一条航班有十几个字段，手写容易漏/写错，脚本一处定义、批量展开；
@@ -15,13 +15,27 @@
 机型不是随便写的，而是按本机 IVAO_CSL 包里「该航司真实存在的涂装」来配，
 这样每条航班都能拿到自己航司的涂装，不会出现"川航的飞机顶着澳门航空涂装"。
 改动前先跑 tools/check_pool_match.py 确认没有降级/缺失。
+
+【素材从哪来】
+默认只用仓库里已有的 plugin/flight_pools/*.json 反推「航司 × 机型」——那些组合
+是当初核对过的（全是精确匹配），所以重新生成不必去扫 X-Plane 安装目录。
+要现扫本机 CSL 就显式给路径：
+    python tools/seed_pools.py --xp "D:\steam\steamapps\common\X-Plane 12"
+
+【起讫机场】
+生成的每条航班都带 dep_icao / arr_icao：进近、离场按"手写方位"挑最接近的真实机场
+（所以飞机还是从原来那一侧出现，只是那一侧现在有了真实来处/去处）；停机位和飞越
+按呼号派生一对，规则与运行时 pool.route_for 完全一致。
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import sys
+import time
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -30,6 +44,7 @@ sys.path.insert(0, PLUGIN)
 
 from mytraffic import airports as ap          # noqa: E402
 from mytraffic import csl as cslmod           # noqa: E402
+from mytraffic import pool as poolmod         # noqa: E402
 
 # 元组含义：(呼号, 航司ICAO, 机型, 状态, 起时, 止时, 方位°, 距离nm, 离地高度ft)
 # 方位 = 以机场参考点为原点的方位；进近航班会自动把航向反着对着机场。
@@ -285,7 +300,61 @@ def build_flight(row, airport_icao):
         "is_cn": cslmod.is_cn_airline(icao),
         "enabled": True,
         "note": "%s%s" % (icao, "/" + iata if iata else ""),
+        # 起讫机场先留空，整池生成完由 stamp_routes() 统一补（它要看整张机场表）
+        "dep_icao": "",
+        "arr_icao": "",
     }
+
+
+def _angdiff(a, b):
+    """两个方位角之间差多少度（0~180）。"""
+    return abs((float(a) - float(b) + 180.0) % 360.0 - 180.0)
+
+
+def stamp_routes(flights, field_icao, table=None):
+    """给整池航班补上起讫机场（dep_icao / arr_icao）。
+
+    为什么不在 build_flight 里做：那里只看得到一行元组，看不到"本场能飞哪"。
+    挑选规则（底层和运行时 pool.route_for 是同一套，多了一条"尊重手写方位"）：
+    - 进近 / 离场：在 80 nm 以外的候选机场里挑方位最接近手写方位的那个，
+      所以重生成后飞机依旧从原来那一侧出现，只是那一侧现在有了真实来处/去处；
+    - 停机位 / 飞越：按呼号派生一对，且两端不能是相距 80 nm 内的"同城两场"。
+    挑不出来（本场不在机场表里）就留空，运行时再按呼号派生。
+    """
+    table = table or ap.AIRPORTS
+    field_icao = (field_icao or "").upper()
+    ref = table.get(field_icao)
+    cands = poolmod.route_candidates(table, field_icao) if ref else []
+    for f in flights:
+        state = str(f.get("state") or "").lower()
+        cs = str(f.get("callsign") or "?")
+        if ref and cands and state in ("approach", "departure"):
+            brg = float(f.get("bearing") or 0.0)
+            scored = []
+            for icao, _d in cands:
+                item = table[icao]
+                scored.append((round(_angdiff(ap.bearing_deg(ref[2], ref[3],
+                                                             item[2], item[3]), brg), 1),
+                               zlib.crc32(("%s|%s" % (cs, icao)).encode("utf-8")), icao))
+            scored.sort()
+            # 方位一样近的几个机场之间按呼号轮换，免得一个池子里全是同一对。
+            # 进近的窗口给大一点（25°）：池里进近一律压在五边延长线上、方位全一样，
+            # 窗口若只有 2°，整池 42 条进近的"来处"就会塌成同一个机场（ZPJH），
+            # 标签上清一色"攀枝花→成都"。放宽到 25° 后能在几个方向相近的机场间轮换，
+            # 既保住"从那一侧来"的直觉，又不会全池同源。
+            best = scored[0][0]
+            win = 25.0 if state == "approach" else 2.0
+            near = [s for s in scored if s[0] <= best + win][:4]
+            pick = near[(zlib.crc32(cs.encode("utf-8")) >> 3) % len(near)][2]
+            if state == "approach":
+                f["dep_icao"], f["arr_icao"] = pick, field_icao
+            else:
+                f["dep_icao"], f["arr_icao"] = field_icao, pick
+            continue
+        dep, arr, src = poolmod.route_for(f, field_icao, table, auto=True)
+        if src:
+            f["dep_icao"], f["arr_icao"] = dep, arr
+    return flights
 
 
 # --------------------------------------------------------------- 自动补池
@@ -296,8 +365,8 @@ def build_flight(row, airport_icao):
 TARGET_PER_POOL = 42
 GATE_MIN_PER_POOL = 18            # 每个池至少这么多条「地面」，坐标用 apt.dat 的真实机位
 GATES_JSON = os.path.join(PLUGIN, "data", "gates.json")
-# 补池要知道"这台机器上有哪些涂装"，默认指向本机 X-Plane；换机器可以
-#     python tools/seed_pools.py --xp "D:\其他路径\X-Plane 12"
+# 默认不扫 X-Plane（素材优先从旧池反推）；要现扫本机 CSL 就显式指定：
+#     python tools/seed_pools.py --xp "D:\steam\steamapps\common\X-Plane 12"
 DEFAULT_XP_ROOT = r"D:\steam\steamapps\common\X-Plane 12"
 CSL_RELDIRS = ("Resources/plugins/IVAO_CSL/CSL", "Resources/CSL",
                "Custom Data/CSL", "Aircraft/CSL")
@@ -316,6 +385,32 @@ def airline_type_map(index):
     for e in index.entries:
         if e.airline and e.type_code and e.objs:
             m.setdefault(e.airline, set()).add(e.type_code)
+    return {k: sorted(v) for k, v in m.items()}
+
+
+def airline_type_map_from_pools(out_dir):
+    """从已有的 flight_pools/*.json 反推「航司 -> 机型」素材。
+
+    为什么要这一步：补池的前提是"这家航司真有这个机型的涂装"，而现成池子里的
+    组合当初已经用 tools/check_pool_match.py 核对过（全是精确匹配，0 降级 0 缺失）。
+    所以拿它当素材重新生成，就不必去扫 X-Plane 安装目录，换机器也能跑。
+    """
+    m = {}
+    try:
+        names = sorted(fn for fn in os.listdir(out_dir) if fn.endswith(".json"))
+    except OSError:
+        return {}
+    for fn in names:
+        try:
+            with open(os.path.join(out_dir, fn), "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        for fl in data.get("flights") or []:
+            a = cslmod.normalize_airline(fl.get("airline_icao") or "")
+            t = str(fl.get("ac_type") or "").upper()
+            if a and t:
+                m.setdefault(a, set()).add(t)
     return {k: sorted(v) for k, v in m.items()}
 
 
@@ -424,32 +519,129 @@ def assign_gates(icao, rows, gates_by_icao):
     return out
 
 
+STAMP = "%s 重生成（含起讫），可自由修改" % time.strftime("%Y-%m-%d")
+
+
+# --------------------------------------------------------------- 按跑道摆位
+RUNWAYS_JSON = os.path.join(PLUGIN, "data", "runways.json")
+GLIDE_FT_PER_NM = 6076.0 * math.tan(math.radians(3.0))    # ≈318.3，和 circuit.py 同一个数
+APPROACH_MIN_NM, APPROACH_MAX_NM = 5.0, 32.0
+APPROACH_SEP_NM = 3.0        # 同一条五边上前后两架的间隔（真机进近 3~5 NM，用户要求 ≥3）
+
+
+def load_runways():
+    try:
+        with open(RUNWAYS_JSON, "r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def primary_end(block):
+    """主用端：最长那条跑道的"编号小的那头"（静风时真机也用它）。"""
+    best = None
+    for rwy in (block.get("runways") or []):
+        ends = [e for e in (rwy.get("ends") or []) if e.get("lat") is not None]
+        if not ends:
+            continue
+        length = float(rwy.get("length_m") or 0.0)
+        if best is None or length > best[0]:
+            best = (length, rwy, ends)
+    if not best:
+        return None
+    ends = sorted(best[2], key=lambda e: float(e.get("hdg") or 0.0) % 360.0)
+    return best[1], ends[0]
+
+
+def align_approach_runway(flights, icao, runways_all):
+    """把进近航班摆到跑道延长线上，高度正好落在 3° 剖面上。
+
+    池里以前是"机场中心 + 随机方位 + 随机高度"：进近机常常横着偏出五边四五海里，
+    高度又高出剖面一大截（6 NM 上 6800 ft，等于 13° 下滑角）。真机就是这么坏掉的：
+    飞机只能先以 2500 ft/min 俯冲，再横着掠过机场、飞到 11 NM 外的五边入口补位，
+    掉头时横向收不回来又被踢回"重进近"，绕着机场一圈一圈转，六七分钟也落不下来。
+
+    现在改成：沿五边延长线、离跑道头 6~14 NM，alt_agl = 距离 × 318 ft——飞机本身就
+    长在 3° 剖面上，进近段只剩一条直线下滑。运行时真落地那架由起降循环按当时的
+    风向重新摆到当端五边上（见 traffic._maybe_runway_cycle）。
+    """
+    block = runways_all.get(icao) or {}
+    pr = primary_end(block)
+    ref = ap.AIRPORTS.get(icao)
+    if not pr or not ref:
+        return flights
+    _rwy, end = pr
+    try:
+        thr = (float(end["lat"]), float(end["lon"]))
+        hdg = float(end.get("hdg") or 0.0)
+        ref_pt = (float(ref[2]), float(ref[3]))
+    except (KeyError, TypeError, ValueError):
+        return flights
+    app = [f for f in flights
+           if str(f.get("state") or "").lower() == "approach"]
+    if not app:
+        return flights
+    # 沿五边**按 3 NM 间隔**排开。以前是 6~14 NM 等分，10 架时间距只有 0.9 NM——
+    # 同一跑道、同一条 3° 剖面上三四架挤成一串，高度只差两三百英尺，看着就是
+    # "几架飞机贴在一起同时进近"，实在离谱。现在从 5 NM 起每 3 NM 一架，
+    # 3 NM 在 3° 剖面上正好差 955 ft，前后有真间隔。
+    app.sort(key=lambda x: str(x.get("callsign") or ""))
+    n = len(app)
+    for i, f in enumerate(app):
+        if n == 1:
+            d = APPROACH_MIN_NM + APPROACH_SEP_NM
+        else:
+            d = APPROACH_MIN_NM + APPROACH_SEP_NM * i
+        lat, lon = ap.offset_position(thr[0], thr[1], (hdg + 180.0) % 360.0, d)
+        f["bearing"] = ap.bearing_deg(ref_pt[0], ref_pt[1], lat, lon)
+        f["dist_nm"] = ap.haversine_nm(ref_pt[0], ref_pt[1], lat, lon)
+        # 坐标本身也要写进池：以前只写方位/距离，lat/lon 留着 0.0/0.0
+        # （编辑器、地图标签、任何直接读池坐标的地方都会跑到几内亚湾去）。
+        f["lat"], f["lon"] = lat, lon
+        f["alt_agl_ft"] = round(d * GLIDE_FT_PER_NM / 100.0) * 100.0
+        f["alt_ft"] = f["alt_agl_ft"]
+        f["heading"] = hdg
+    return flights
+
+
 def main():
     out_dir = os.path.join(PLUGIN, "flight_pools")
     data_dir = os.path.join(PLUGIN, "data")
     os.makedirs(out_dir, exist_ok=True)
     os.makedirs(data_dir, exist_ok=True)
 
-    # 先扫一遍本机 CSL，得到「航司 -> 真有涂装的机型」，用来把池补满高档位
+    # 素材（「航司 -> 真有涂装的机型」）：默认从旧池反推，不碰 X-Plane 安装目录；
+    # 显式给 --xp 才去现扫本机 CSL。两条路至少有一条能拿到素材，池子才补得满高档位。
     args = sys.argv[1:]
-    xp_root = DEFAULT_XP_ROOT
+    xp_root = ""
     if "--xp" in args and args.index("--xp") + 1 < len(args):
         xp_root = args[args.index("--xp") + 1]
-    csl_dirs = [os.path.join(xp_root, d) for d in CSL_RELDIRS]
-    try:
-        index = cslmod.scan_csl(csl_dirs, log=lambda *a, **k: None)
-        amap = airline_type_map(index)
-    except Exception as exc:
-        index, amap = None, {}
-        print("警告：扫描 CSL 失败（%s），只输出骨架航班" % exc)
+    index, amap, src = None, {}, ""
+    if xp_root:
+        csl_dirs = [os.path.join(xp_root, d) for d in CSL_RELDIRS]
+        try:
+            index = cslmod.scan_csl(csl_dirs, log=lambda *a, **k: None)
+            amap = airline_type_map(index)
+            src = "本机 CSL（%s）" % xp_root
+        except Exception as exc:
+            print("警告：扫描 CSL 失败（%s），改用旧池素材" % exc)
+    if not amap:
+        amap = airline_type_map_from_pools(out_dir)
+        src = "旧池 flight_pools/*.json"
     if amap:
-        print("CSL：%d 机型 / %d 航司有涂装，按此把每个池补到 %d 条"
-              % (len(index.by_type), len(amap), TARGET_PER_POOL))
+        extra = "，%d 机型有涂装" % len(index.by_type) if index else ""
+        print("素材：%s —— %d 家航司可补位%s，按此把每个池补到 %d 条"
+              % (src, len(amap), extra, TARGET_PER_POOL))
     else:
-        print("警告：没扫到 CSL（可用 --xp 指定 X-Plane 目录），只输出骨架航班")
+        print("警告：既没有旧池也没有 CSL 素材，只输出骨架航班")
+        print("      可能的话给个路径：python tools/seed_pools.py --xp \"D:\\...\\X-Plane 12\"")
     print()
 
     total = 0
+    runways_all = load_runways()
+    if not runways_all:
+        print("警告：没读到 data/runways.json，进近航班只能留在原来的随机方位")
+        print("      先跑 python tools/extract_runways.py 生成它")
     gates_data = load_gates()
     if gates_data:
         print("真实机位：%d 个机场、%d 个机位（来自 apt.dat）"
@@ -464,11 +656,13 @@ def main():
         skeleton = len(rows)
         rows = topup_rows(icao, rows, amap) if amap else list(rows)
         rows = assign_gates(icao, rows, gates_data)
+        built = align_approach_runway([build_flight(r, icao) for r in rows], icao, runways_all)
+        flights = stamp_routes(built, icao)
         pool = {
             "airport_icao": icao,
             "airport_name": name,
-            "updated": "示例数据，可自由修改",
-            "flights": [build_flight(r, icao) for r in rows],
+            "updated": STAMP,
+            "flights": flights,
         }
         path = os.path.join(out_dir, "%s.json" % icao)
         with open(path, "w", encoding="utf-8") as f:
@@ -476,14 +670,19 @@ def main():
             f.write("\n")
         total += len(pool["flights"])
         n_gate = sum(1 for f in pool["flights"] if f.get("state") == "gate")
-        print("  %s %-8s %2d 条（手写 %2d + 补齐 %2d，其中地面 %2d 架）"
+        n_route = sum(1 for f in pool["flights"] if f.get("dep_icao") and f.get("arr_icao"))
+        n_arr = len({f["arr_icao"] for f in pool["flights"] if f.get("arr_icao")})
+        print("  %s %-8s %2d 条（手写 %2d + 补齐 %2d，其中地面 %2d 架，"
+              "带起讫 %2d 条/去往 %2d 个机场）"
               % (icao, name, len(pool["flights"]), skeleton,
-                 len(pool["flights"]) - skeleton, n_gate))
+                 len(pool["flights"]) - skeleton, n_gate, n_route, n_arr))
 
+    # 保底池跟着"当前所在机场"走，生成时并不知道是哪座机场，所以起讫留空，
+    # 由运行时的 route_for()（auto_for_legacy）按呼号现派生。
     fb = {
         "airport_icao": "*",
         "airport_name": "全局保底池（跟随当前机场）",
-        "updated": "示例数据，可自由修改",
+        "updated": STAMP,
         "flights": [build_flight(r, "*") for r in FALLBACK],
     }
     with open(os.path.join(out_dir, "fallback_pool.json"), "w", encoding="utf-8") as f:

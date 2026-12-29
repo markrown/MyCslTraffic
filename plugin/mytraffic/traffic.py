@@ -6,15 +6,36 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import time
 
 from . import airports as ap
+from . import circuit as ctmod
 from . import config as cfgmod
 from . import csl as cslmod
 from . import pool as poolmod
 from . import taxiways as twmod
+
+# 进近段的高度变化率上限（真机的量级：客机进近下降 700~1200 ft/min，
+# 追剖面时最多也就 2500 ft/min；以前用 1500 ft/s = 90000 ft/min，那是"砸下来"）。
+# 这两个数直接决定观感：太大就是"高度上下跳"，太小会追不上剖面、最后high着落地。
+DESCENT_FPM_IN = 2500.0     # 五边前段（飞向五边入口）允许的最大下降率
+DESCENT_FPM_CR = 2600.0     # 上了五边后允许的最大下降率（要能收敛回 3° 剖面）
+CLIMB_FPM_CR = 400.0        # 已废弃：五边不再允许往回爬（见 final_cr 的说明），留着只为读旧日志
+FLARE_FPM = 900.0           # 接地后拉平到跑道面的下降率（40 ft 大约 3 秒收完，不是"啪"一下）
+
+# 背景空中航班（天上那些"路过的"）每帧往前挪时用到的两个数：
+GO_AROUND_FPM = 1800.0      # 背景进近机到了跑道头还没被起降循环接走，就按这个爬升率拉起来飞走
+GO_AROUND_CAP_AGL = 5000.0  # 复飞爬到这个离地高度就平飞飞走（不再无限爬）
+# 同一条五边上前后的最小间隔（NM）：真机进近 3~5 NM 一架，用户要求"至少 3 海里"。
+# 池子已经按 3 NM 铺开，这里管住运行中"后机追上前机"——后机把速度压到前机、
+# 并且贴近到 2 NM 时停止下降，免得两三架在同一高度上排成一条线。
+APPROACH_SEP_NM = 3.0
+APPROACH_SEP_HOLD_NM = 2.0  # 缩到这个间隔以内就不再下降，只平飞跟队
+GO_AROUND_NM = 1.0          # 到跑道头这么近还没被接走才复飞（留出前机脱离跑道的时间）
+AIR_RESPAWN_S = 180.0       # 飞出 despawn_nm 回收之后，多少秒后允许它从池里的原位置重新出现
 
 
 class TrafficManager(object):
@@ -26,6 +47,18 @@ class TrafficManager(object):
 
         self.xplane_root = self._detect_root()
         self.pool_dir = self._abs(self.cfg["pool"].get("dir", "flight_pools"))
+
+        # —— 单实例锁（"同一架飞机被两个司机轮流开"的保险）——
+        # 真机上确实抓到过两个实例同时在跑：日志里 1 秒之内出现两次 [AIR] 心跳，
+        # 一个报"累计航程 0.0"，一个报"21.7"，位置还各不相同。X-Plane 重载飞机/地景
+        # 或插件被重新导入时，旧实例的回调不一定被收拾干净，两个司机各自把同一批
+        # CSL 实例摆到自己算出的位置，画面上就是"同一架飞机在地面和进近高度之间
+        # 反复跳"。这里用一个文件级租约：谁最新启动谁是唯一司机，旧的一律让位。
+        self.duplicate = False
+        self._inst_id = "%08x%04x" % (int(time.time() * 1000) & 0xFFFFFFFF,
+                                      int(os.getpid()) & 0xFFFF)
+        self._owner_path = os.path.join(self.plugin_dir, "logs", "owner.json")
+        self._owner_at = 0.0
         self.fallback_pool = []
         self.csl_index = cslmod.CslIndex()
 
@@ -36,6 +69,14 @@ class TrafficManager(object):
         self._alt_logged = set()      # 已经打过高度诊断的点，防刷屏
         self._pending_logged = set()  # 已经打过"部件还在加载"日志的 callsign
         self._motion = {}            # callsign -> (lat, lon) 当前漂移位置
+        self._air_at = 0.0           # 上一次推进空中航班的时间戳
+        self._air_moved = 0          # 最近一帧推进了几架（给日志用）
+        self._air_hit = 0            # 累计因为飞太远而回收的架数
+        self._air_fail = 0           # 上一轮"实例写不进去"的架数（心跳用）
+        self._air_nm = 0.0           # 累计航程（判断"到底动没动"的账）
+        self._air_log_at = 0.0       # 上一次打 [AIR] 的时间
+        self._field_lat = None       # 当前机场参考点（回收半径用）
+        self._field_lon = None
 
         # 就近机位绑定：gate 航班改停到"离你最近的空机位"，避免飞机停在航站楼另一头
         self._gates_all = None       # gates.json 全量
@@ -57,8 +98,41 @@ class TrafficManager(object):
         # 用 callsign 集合记（selected 里的 dict 每轮都是新建的，字段挂不住）。
         self._taxi_cs = set()
         self._taxi = {}              # callsign -> 滑行状态机（见 _advance_taxi）
+        # 地面飞机的局部坐标缓存：callsign -> (lat, lon, 地面 y, 探针时刻)。
+        # 地形探针一次要从 4000 m 高往下打，没必要每帧每架都打（机坪几米内高度只差
+        # 几厘米）；缓存后每帧只做一次"世界→局部"的水平换算，高度不再有一跳一跳。
+        self._gnd_probe = {}
+        # 观感守卫：callsign -> 上次写下去的高度 / 上次报警时刻（见 _note_alt）
+        self._alt_seen = {}
+        self._bob_log = {}
+        self._alt_hist = {}
+        # 「两个写者来回抢」的报警水位（见 _note_alt）：callsign -> 上次报警时刻
+        self._flk_log = {}
+        # 起降循环那架的逐项诊断（见 _trk）：callsign -> 上次打日志的时刻
+        self._trk_at = {}
+        # 地面摆放的兜底：整场参考局部 y（米），以及算它用的跑道几何（缓存在 _ref_icao 时补）
+        self._gnd_ref_y_m = None
+        self._gnd_ref_geom = None
+        self._gnd_tick_at = 0.0       # 上次每帧推进的时刻（用来判断谁在管位置）
+        self._gnd_steps = 0           # 诊断：统计每帧循环实际跑到多少次/秒
+        self._gnd_moved = 0
+        self._gnd_max_gap = 0.0
+        self._gnd_log_at = 0.0
         self.taxiways = twmod.Taxiways.load(
             os.path.join(self.plugin_dir, "data", "taxiways.json"))
+
+        # 起降循环：把"进近 → 接地 → 滑跑 → 脱离 → 滑到机位"和"推出 → 对正 → 抬轮 → 爬升"
+        # 接到同一套滑行状态机里（见 _advance_taxi、_start_arrival）。
+        # 跑道上同一时刻只放一架飞机：用 _cycle_cs 当"跑道锁"，谁占了跑道谁就是它；
+        # 落地停稳或飞出 40 nm 之后才放下一架，中间隔 gap_s 秒。
+        self._runways_data = self._load_runways()
+        self._cycle_cs = None        # 当前占着跑道的那一架
+        self._cycle_kind = None      # "arr" 进场落地 / "dep" 推出起飞
+        self._cycle_free_at = 0.0    # 跑道下一次可以放行的时间
+        self._cycle_note = None      # 上次写日志的那句，避免每 0.5 秒刷一行
+        self._parked_cs = set()      # 已经落地滑到机位停好的：留在画面上，不再当"进近"重放
+        self._blocked = {}           # callsign -> 到什么时候别再生成（离场飞走的那架）
+        self._orphan = {}            # 起降状态里没有实例的呼号 -> 第一次发现的时间
 
         self.last_report = {}
         self.last_error = ""
@@ -399,8 +473,260 @@ class TrafficManager(object):
             self._gate_far_note = far_note
             self.log("[GATE] " + far_note)
 
+        self._drop_orphans()
         self._assign_taxi(selected, icao, lat, lon)
+        self._maybe_runway_cycle(selected, icao, lat, lon)
         return bound
+
+    def _drop_orphans(self):
+        """起降状态里挂着、但连实例都没建起来的飞机（缺 CSL 模型）要放掉。
+
+        否则它既不前进（每帧循环跳过没有实例的机），又一直占着跑道锁，
+        结果就是"再也不放下一架起降"。20 秒还建不出实例就放弃这一架，拉黑一分钟。
+        （20 秒是故意的：obj 异步加载慢的时候，同步兜底要等到 8 秒才触发，
+        短于这个数就会把"正在加载"误判成"没有模型"。）
+        """
+        now = time.time()
+        if not self._taxi_cs:
+            return
+        for cs in list(self._taxi_cs):
+            rec = self._flights.get(cs)
+            if rec and rec.get("insts"):
+                self._orphan.pop(cs, None)
+                continue
+            t0 = self._orphan.get(cs)
+            if t0 is None:
+                self._orphan[cs] = now
+                continue
+            if now - t0 < 20.0:
+                continue
+            self._orphan.pop(cs, None)
+            self._taxi_cs.discard(cs)
+            self._taxi.pop(cs, None)
+            self._parked_cs.discard(cs)
+            if self._cycle_cs == cs:
+                self._cycle_cs = None
+                self._cycle_kind = None
+                self._cycle_free_at = now + 5.0
+            self._blocked[cs] = now + 60.0
+            self.log("[CYCLE] %s 没有可用的 CSL 模型，起降循环先放弃这架（稍后换一架）" % cs)
+
+    # ------------------------------------------------------------ 起降循环
+    def _load_runways(self):
+        """读 data/runways.json（跑道两端经纬度/方位/长度）。
+
+        这份数据是从真实 apt.dat 抽出来的，落地接地点的经纬度就是跑道入口，
+        所以"沿跑道延长线进场"不需要导航库，也不需要 CIFP。
+        """
+        path = os.path.join(self.plugin_dir, "data", "runways.json")
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception as exc:
+            self.log("[CYCLE] 读不了跑道数据 %s：%s，起降循环关闭" % (path, exc))
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _runway_geom(self, icao):
+        """当前机场要用的跑道（按实时风选端）。返回 (geom, 说明)，失败时 geom=None。"""
+        block = self._runways_data.get(icao)
+        if not block:
+            return None, "该机场没有跑道数据"
+        try:
+            wd, wk = self.xp.read_wind()
+        except Exception:
+            wd, wk = 0.0, 0.0
+        rwy, end, how = ctmod.pick_end(block, wd, wk)
+        geom = ctmod.runway_geom(rwy, end)
+        if not geom:
+            return None, how
+        geom["field_ft"] = float(self._ref_elev_ft or 0.0)
+        geom["wind"] = how
+        return geom, how
+
+    def _note_cycle(self, msg):
+        if getattr(self, "_cycle_note", None) != msg:
+            self._cycle_note = msg
+            self.log("[CYCLE] " + msg)
+
+    def _free_gate_for(self, lat, lon, max_m=1400.0, sep_m=26.0):
+        """给落地飞机挑一个空机位：离玩家近、又不压到已经停着的飞机。
+
+        不能直接用机位绑定那套（那是给"本来就停在机坪上"的航班排位的），
+        落地飞机的机位是这一趟现挑的：挑完就写进它自己的状态里。
+        """
+        if not self._gate_sorted:
+            return None
+        taken = []
+        for cs, rec in self._flights.items():
+            if cs in self._taxi_cs and cs not in self._parked_cs:
+                continue                     # 正在滑的，位置本来就在动，不参与占位
+            pos = rec.get("pos")
+            if pos:
+                taken.append((pos[0], pos[1]))
+        best = None
+        min_player_m = float(self.cfg["traffic"].get("gate_min_player_m", 55.0))
+        # 已经被"别的落地飞机"占下的机位要排掉：不然三架同时进近会全被派到同一个
+        # 廊桥（实测三架都"滑到机位 105"），画面上一架叠一架。
+        claimed = []
+        for cs, st in self._taxi.items():
+            if st.get("kind") == "arr" and st.get("gate_lat") is not None:
+                claimed.append((float(st["gate_lat"]), float(st["gate_lon"])))
+        for g in self._gate_sorted[:60]:
+            d_m = ap.haversine_nm(lat, lon, g["lat"], g["lon"]) * ctmod.NM_TO_M
+            if d_m > max_m:
+                continue
+            if d_m < min_player_m:
+                continue        # 别把落地的飞机直接停在玩家自己身上
+            busy = False
+            for (clat, clon) in claimed:
+                if ap.haversine_nm(g["lat"], g["lon"], clat, clon) * ctmod.NM_TO_M < 30.0:
+                    busy = True
+                    break
+            if busy:
+                continue
+            gap = 1e9
+            for (olat, olon) in taken:
+                d = ap.haversine_nm(g["lat"], g["lon"], olat, olon) * ctmod.NM_TO_M
+                if d < gap:
+                    gap = d
+            if gap < sep_m:
+                continue
+            score = min(gap, 300.0) - d_m * 0.25
+            if best is None or score > best[0]:
+                best = (score, g)
+        return best[1] if best else None
+
+    def _maybe_runway_cycle(self, selected, icao, lat, lon):
+        """在跑道空闲时放一架进场飞机落地（起飞由 _assign_taxi 那一路接上）。
+
+        同一时刻只允许一架飞机占跑道：`_cycle_cs` 就是那把锁。这比"排队 + ATC"
+        简单得多，但也足够让用户看到"有飞机真的落下来"。
+        """
+        cfg_c = self.cfg.get("circuit") or {}
+        if not cfg_c.get("enable", True) or not icao:
+            return 0
+        if self._ref_elev_ft is None:
+            # 不知道场高就没法算 3° 下滑（会把飞机摆进地里），等这一轮刷新把
+            # 机场标高读出来之后再放行
+            return 0
+        now = time.time()
+        if self._blocked:
+            for cs in [c for c, t in self._blocked.items() if t <= now]:
+                self._blocked.pop(cs, None)
+        if self._cycle_cs and self._taxi.get(self._cycle_cs) is not None:
+            return 0                      # 跑道上已经有一架了
+        # 已经有一架滑到跑道口在等起飞：先把跑道让给它。否则每次落地脱离后那 12 秒
+        # 的空档都会被下一架进近立刻占掉，离场的飞机在等待线上永远等不到
+        # （实测 75 分钟只起飞 1 架，另一架在等待线上干等半小时）。
+        for st in self._taxi.values():
+            if st.get("kind") == "dep" and st.get("mode") in (
+                    "hold_short", "lineup", "takeoff"):
+                self._note_cycle("%s 有一架在跑道口等起飞，暂不放新的进近" % icao)
+                return 0
+        if now < self._cycle_free_at:
+            return 0
+        geom, how = self._runway_geom(icao)
+        if not geom:
+            self._note_cycle("%s 起降循环跳过：%s" % (icao, how))
+            return 0
+
+        def _d_now(fl):
+            """这一架"此刻"离跑道头多远：有实例就用实例的位置，没有再退回池里坐标。
+
+            只看池坐标是不够的：背景进近机在动，它的池坐标永远停在出生点。按池坐标
+            排序就会把一架已经飞到 3 nm 的当成"11 nm 那架后面的"，交接时又把它弹回
+            出生点——那正是"倒着瞬移"。
+            """
+            rec_f = self._flights.get(fl.get("callsign")) or {}
+            p_live = rec_f.get("pos") or (fl.get("lat"), fl.get("lon"))
+            try:
+                return ctmod.dist_to_thr(geom, float(p_live[0]), float(p_live[1]))
+            except (TypeError, ValueError, KeyError):
+                return 1e9
+
+        # 复飞中的不参与落地：它正在往上拉，摆回五边就是一次大瞬移。让它飞走、
+        # 由池里别的进场机顶上。
+        cands = [f for f in selected
+                 if (f.get("state") or "") == "approach"
+                 and f.get("callsign")
+                 and f["callsign"] not in self._taxi_cs
+                 and f["callsign"] not in self._parked_cs
+                 and f["callsign"] not in self._blocked]
+        if not cands:
+            self._note_cycle("%s 没有可以进场的航班（选中的里没有 approach）" % icao)
+            return 0
+        # 复飞中的那架，只要已经拉起来、飞得够远，就允许重新排进五边（塔台让它再进一次）。
+        # 刚拉起来那几架不行：它们就在跑道头 5 nm 以内、正在爬，摆回五边等于原地消失。
+        def _reusable(fl):
+            rec_f = self._flights.get(fl["callsign"]) or {}
+            if not rec_f.get("going_around"):
+                return True
+            try:
+                agl = float(rec_f.get("alt_ft") or 0.0) - float(geom.get("field_ft") or 0.0)
+            except (TypeError, ValueError):
+                return False
+            return agl >= 2500.0 and _d_now(fl) >= 5.0
+
+        cands = [f for f in cands if _reusable(f)]
+        if not cands:
+            self._note_cycle("%s 可以进场的都在复飞，这一轮不放大" % icao)
+            return 0
+        # 挑离跑道头最近的那架：太远的进场看不到，最近的最像"正在落下来"
+        cands.sort(key=_d_now)
+        f = cands[0]
+        cs = f["callsign"]
+        gate = self._free_gate_for(lat, lon)
+        if gate is None:
+            self._note_cycle("%s 机坪没有空位，这架先不落地" % icao)
+            return 0
+
+        # ---- 交接口：不再硬塞到 8 nm 五边入口。
+        #
+        # 以前是"一律摆到 8 nm / 4172 ft"。池子改成 3 nm 间隔之后，五边上本来就
+        # 每 3 nm 排着一架，硬塞到 8 nm 会正好压在那架身上（两架重叠），对已经在
+        # 飞的飞机更等于倒着瞬移。现在拿它自己此刻离跑道头的距离当入口，只把横向
+        # 和机头对正五边、高度取 3° 剖面——池里的进近点本来就长在这条剖面线上，
+        # 于是这一步基本是空操作：不瞬移，也不会和谁重叠。
+        d0 = _d_now(f)
+        if d0 < float(ctmod.TOUCHDOWN_NM) + 1.5 or d0 > float(ctmod.DESPAWN_NM) - 5.0:
+            d0 = float(ctmod.FAF_NM)          # 池坐标不可用时退回老的五边入口
+        alt0 = ctmod.glide_alt_ft(geom["field_ft"], d0)
+        # 高度不能往下瞬移：复飞后重新排进来的那架正处在几千英尺上，直接按剖面高度
+        # 摆会"啪"地掉一千英尺。比剖面高就沿用它自己的高度，让 final_cr 用 2 600
+        # ft/min 收敛回剖面（本来就是这么设计的）。
+        rec_live = self._flights.get(cs) or {}
+        alt_live = rec_live.get("alt_ft")
+        if alt_live is not None:
+            try:
+                alt0 = max(alt0, float(alt_live))
+            except (TypeError, ValueError):
+                pass
+        p0lat, p0lon = ctmod.on_centerline(geom, d0)
+        st = {
+            "kind": "arr", "mode": "final_cr", "rwy": geom,
+            "last": now, "cs": cs, "icao": icao,
+            "lat": float(p0lat), "lon": float(p0lon),
+            "heading": float(geom["hdg"]),
+            "alt_ft": alt0, "cap_alt": alt0,
+            "speed_kt": float(cfg_c.get("approach_speed_kt", 190.0)),
+            "on_ground": False, "travelled": 0.0, "dist": 0.0, "total": 0.0,
+            "faf": ctmod.faf_point(geom),
+            "gate_lat": float(gate["lat"]), "gate_lon": float(gate["lon"]),
+            "gate_hdg": float(gate.get("heading") or 0.0),
+            "gate_name": (gate.get("name") or "").split()[-1] if gate.get("name") else "",
+        }
+        self._taxi_cs.add(cs)
+        self._taxi[cs] = st
+        self._cycle_cs, self._cycle_kind = cs, "arr"
+        self._cycle_note = None
+        self.log("[CYCLE] %s 进场落地：跑道 %s（%s），进近入口沿用当前位置 %.1f nm / %.0f ft"
+                 "（池里 %.1f nm，偏出五边 %.1f nm），落地后滑到机位 %s"
+                 % (cs, geom["name"], how, d0, alt0,
+                    ctmod.dist_to_thr(geom, float(f["lat"]), float(f["lon"])),
+                    ctmod.lateral_nm(geom, float(f["lat"]), float(f["lon"])),
+                    st["gate_name"] or "?"))
+        return 1
 
     def _assign_taxi(self, selected, icao, lat, lon):
         """挑一架地面飞机推出，然后接上滑行道沿真实中心线走一段。
@@ -415,20 +741,48 @@ class TrafficManager(object):
         cfg_t = self.cfg["traffic"].get("taxi") or {}
         gates = [f for f in selected if (f.get("state") or "") == "gate" and f.get("callsign")]
         if not cfg_t.get("enable", True):
+            # 起降循环和滑行共用同一套状态机：滑行关了，起降也一起停，
+            # 不能留下一个占了跑道锁却永远不动的飞机
             self._taxi_cs.clear()
             self._taxi.clear()
+            self._parked_cs.clear()
+            self._cycle_cs = None
+            self._cycle_kind = None
             return 0
         want = max(0, int(cfg_t.get("count", 1)))
         if want == 0:
             self._taxi_cs.clear()
             self._taxi.clear()
+            self._parked_cs.clear()
+            self._cycle_cs = None
+            self._cycle_kind = None
             return 0
 
         alive = {f["callsign"] for f in gates}
-        self._taxi_cs &= alive           # 航班走了就不再算滑行
+        # 还在这轮选中里的所有呼号（不只是地面那几架）：进近/起飞的飞机一旦被踢出
+        # _taxi_cs，位置就不再由每帧循环独占，0.5 秒的刷新会按池里的原始坐标把它
+        # 摆回出生点——表现就是"飞机刚切进五边就不动了/瞬移回天上"。
+        selected_cs = {f["callsign"] for f in selected if f.get("callsign")}
+        # 已经落地停稳的那几架也要留着：它们虽然不再是"选中航班"，
+        # 但用户正看着它停在机位上，不能因为时刻表翻页就消失。
+        self._taxi_cs &= (alive | selected_cs | self._parked_cs)
+        for cs in list(self._taxi):
+            if cs not in self._taxi_cs:
+                self._taxi.pop(cs, None)
 
-        if len(self._taxi_cs) >= want:
-            return len(self._taxi_cs)
+        active = self._taxi_cs - self._parked_cs
+        # 只数"要去起飞"的那几架：进近落地后滑进机位也在这个集合里，
+        # 要是把它们算进名额，机场只要一直有落地飞机在滑，起飞就永远排不上
+        # （实测一小时只起飞 1 架，4 架落地全在滑行）。
+        dep_active = {c for c in active if (self._taxi.get(c) or {}).get("kind") == "dep"}
+        if len(dep_active) >= want:
+            return len(active)
+
+        # 已经有一架离场飞机在跑道/离场流程里：这会儿别再推第二架出来
+        busy_dep = self._taxi.get(self._cycle_cs) if self._cycle_cs else None
+        if busy_dep and busy_dep.get("kind") == "dep" and busy_dep.get("mode") in (
+                "lineup", "takeoff", "climb"):
+            return len(active)
 
         def note(msg):
             if getattr(self, "_taxi_note", None) != msg:
@@ -444,10 +798,21 @@ class TrafficManager(object):
         gates_sorted = sorted(gates, key=lambda f: ap.haversine_nm(lat, lon, f["lat"], f["lon"]))
         others_all = [(f["lat"], f["lon"], f["callsign"]) for f in gates]
 
+        # 推出之后要往跑道口滑：按"机位到跑道头的直线距离"给路线长度，
+        # 这样不是随便走 300 m 就停，而是真的走到跑道头，接着对正起飞。
+        dep_geom, dep_how = self._runway_geom(icao)
+        if not dep_geom:
+            self._note_cycle("%s 没有跑道数据，地面飞机只滑一小段就停" % icao)
+        base_len = float(cfg_t.get("taxi_m", 300.0))
+
         best = None
         for f in gates_sorted[1:]:       # [1:] = 跳过离玩家最近的那架
             cs = f["callsign"]
             if cs in self._taxi_cs:
+                continue
+            # 刚飞走的那架被拉黑了：不能又把它从机位上推一遍，否则每 90 秒左右
+            # 就会重复"从同一机位推出"，而它没有实例、起飞不了，等于空转
+            if cs in self._blocked or cs in self._parked_cs:
                 continue
             # 必须排掉自己：否则采样点会一直在跟自己的机位原点比，永远算出 10 m
             others = [(la, lo) for (la, lo, c) in others_all if c != cs]
@@ -468,10 +833,25 @@ class TrafficManager(object):
                 continue
             # 顺手把路线预览出来：只有一两个节点、几十米就走到头的死角不能挑，
             # 否则飞机推出去转个身、走几步又停下，看着像原地抖。
+            if dep_geom:
+                d_thr = ap.haversine_nm(f["lat"], f["lon"],
+                                        dep_geom["thr"][0], dep_geom["thr"][1]) * 1852.0
+                # 路线一直铺到跑道头：只铺 4 km 的话剩下的几百米到几公里得靠
+                # 后面"对正"那一段慢慢挪（实测多花了 6 分钟），铺满就一路滑到头
+                taxi_len = min(7000.0, max(base_len, d_thr * 1.35 + 200.0))
+                # 路线方向按"从推出终点朝跑道头走"取：这架是要去起飞的，
+                # 不是随便挑一条滑行道走一段。工位朝向那个方向完全可能是个死角
+                # （只有一两个节点），按跑道方向取才能拿到真正通往跑道口的路线。
+                try:
+                    first_dir = twmod.bearing_deg(
+                        self.taxiways.node_pos(icao, near[1]), dep_geom["thr"])
+                except Exception:
+                    first_dir = back
+            else:
+                taxi_len = base_len
+                first_dir = twmod.bearing_deg(end, self.taxiways.node_pos(icao, near[1]))
             try:
-                pre = self.taxiways.path(icao, near[1],
-                                         float(cfg_t.get("taxi_m", 300.0)),
-                                         first_dir=twmod.bearing_deg(end, self.taxiways.node_pos(icao, near[1])))
+                pre = self.taxiways.path(icao, near[1], taxi_len, first_dir=first_dir)
             except Exception:
                 continue
             plen = 0.0
@@ -505,9 +885,22 @@ class TrafficManager(object):
             "icao": icao, "cs": cs,
             "back": back, "node": node, "path": None,
             "travelled": 0.0, "target_hdg": None,
+            # 离场：推出 → 滑到跑道口 → 对正 → 滑跑 → 抬轮 → 爬出去 40 nm 消失
+            "kind": "dep" if dep_geom else None,
+            "rwy": dep_geom, "taxi_len": taxi_len,
+            "alt_ft": float(dep_geom["field_ft"]) if dep_geom else 0.0,
+            "on_ground": True, "speed_kt": 0.0, "total": 0.0,
+            "gate_lat": float(f["lat"]), "gate_lon": float(f["lon"]),
+            "gate_hdg": float(f.get("heading", 0.0)),
+            "gate_name": f.get("gate_name") or "",
         }
+        if dep_geom:
+            # 推出不占跑道：只在真正要上跑道（对正）时才申请（见 _try_lineup）
+            self._cycle_note = None
         self.log("[GATE] %s 从机位 %s 推出：机尾方向余量 %.0f m，滑行线节点 %.0f m，"
-                 "路线长 %.0f m" % (cs, f.get("gate_name") or "?", clearance, node_d, plen))
+                 "路线长 %.0f m%s"
+                 % (cs, f.get("gate_name") or "?", clearance, node_d, plen,
+                    ("，滑到跑道 %s 起飞" % dep_geom["name"]) if dep_geom else ""))
         return len(self._taxi_cs)
     @staticmethod
     def _gate_group(name):
@@ -548,20 +941,27 @@ class TrafficManager(object):
             "hard_cut_nm": float(self.cfg["range"].get("hard_cut_nm", 20.0)),
             "gate_quota": int((self.cfg["traffic"].get("gate_quota") or {}).get(level, 0)),
             "gate_cap": int((self.cfg["traffic"].get("gate_cap") or {}).get(level, 0)),
+            # 进近配额：落地循环要有候选（只剩一两架时前机一落、后机一复飞，跑道就空着）
+            "approach_quota": int((self.cfg["traffic"].get("approach_quota") or {}).get(level, 0)),
             # 停机位上的飞机不按时段消失：夜里机坪也该停着飞机
             "gate_ignore_hours": bool(self.cfg["traffic"].get("gate_ignore_hours", True)),
             "scoring": self.cfg["scoring"],
             "csl_match_fn": self.csl_index.match,
             "airport_icao": icao,
             "airport_table": table,
+            # 起讫机场：进近从起飞机场方向进场、离场朝到达机场方向走（见 pool.route_for）
+            "routes": self.cfg.get("routes"),
         }
 
         selected, report = poolmod.select_flights(pool_flights, self.fallback_pool, ctx)
         # 地面飞机挪到离你最近的空机位（池里那套方位距离可能落在航站楼另一头）
         self._ref_elev_ft = None
+        self._field_lat = self._field_lon = None
         if icao:
             try:
                 self._ref_elev_ft = float(table[icao][4])
+                self._field_lat = float(table[icao][2])
+                self._field_lon = float(table[icao][3])
             except Exception:
                 self._ref_elev_ft = None
         if icao != getattr(self, "_ref_icao", None):
@@ -589,7 +989,7 @@ class TrafficManager(object):
         return report
 
     # ------------------------------------------------------------ 实例同步
-    def _anim_values(self, flight):
+    def _anim_values(self, flight, st=None, agl_ft=None, phase=None):
         """按 CSL 模型依赖的 dataref 顺序，给这架飞机算一组动画值。
 
         为什么必须有：X-CSL 的 obj 里，起落架是用 `ANIM_hide ... libxplanemp/controls/gear_ratio`
@@ -599,30 +999,128 @@ class TrafficManager(object):
         灯光按真实运行习惯给：
         - 停在机位：只留红绿白航行灯。机务上下客/加油时防撞灯必须关，
           频闪、滑行、着陆灯更不会开（用户明确提过"机位上别开着陆灯"）。
-        - 3 000 ft 以下进近/离场：轮放下、襟翼 0.8、开着陆灯和频闪。
         - 巡航：收干净，只留航行灯 + 防撞灯 + 频闪。
+        - 进近：离地低于 `[traffic] gear_down_agl_ft`（出厂 3 000 ft，国内口径
+          "不早于 8 NM / 截获下滑道 <3 000 ft AFE 时先到者为准"）放轮、襟翼 0.8、开着陆灯。
+        - 起飞：抬轮后确认正爬升率就收轮，判据是离地 `[traffic] gear_up_agl_ft`
+          （出厂 250 ft，真机常见 100~500 ft）；起飞襟翼 0.3，爬过 1 000 ft 收干净。
+          这两个门限以前共用一个数，所以离场飞机带着轮子爬到 3 000 ft 才收——又丑又不对。
+        - 复飞（`phase="go_around"`，或状态机 mode=`go_around`）：真机是推满推力 →
+          确认正爬升率 → 收轮，所以按**收轮门限**判（250 ft 离地），襟翼先收到 0.15、
+          过了 1 000 ft 收干净，着陆灯到 1 000 ft 关掉。以前复飞被当成"进近"，
+          一路挂着轮子和落地襟翼爬到 3 000 ft，看着像没复飞。
+
+        `agl_ft` 是"离地高度"的外部覆盖值：每帧推进那条路径会把**实时**高度算成 AGL
+        传进来。不传就退回池里 / 状态机里的那份（静态）。不这么做的话，一架从 4 000 ft
+        一路下到 2 000 ft 的进近机，起落架只会按出生那一刻的高度定格，永远不收也不放。
+
+        起降循环里的飞机（``st`` 不为空）位置和高度由状态机给，所以灯光/起落架
+        也按状态机的阶段来：接地滑跑关灯收起襟翼、抬轮后收轮、爬出门限后收干净。
         """
+        # 放轮门限（进近）和收轮门限（起飞）是两件事，不能共用一个数：
+        # 国内运行口径是"进近不早于距跑道入口 8 NM；截获下滑道高度 <3 000 ft AFE 时
+        # 以下滑道动 / 8 NM 先到者为准"，而起飞是"确认正爬升率就收轮"，常见离地
+        # 100~500 ft。以前两者都吃 3 000 ft，结果离场飞机带着轮子爬到 3 000 ft 才收。
+        tcfg = self.cfg.get("traffic") or {}
+        down_agl, up_agl = 3000.0, 250.0
+        try:
+            down_agl = float(tcfg.get("gear_down_agl_ft",
+                                      tcfg.get("gear_agl_ft", 3000.0)) or 3000.0)
+        except (TypeError, ValueError):
+            pass
+        try:
+            up_agl = float(tcfg.get("gear_up_agl_ft", 250.0) or 250.0)
+        except (TypeError, ValueError):
+            pass
+
         refs = self.xp.ensure_csl_datarefs()
         if not refs:
             return ()
-        gate = (flight.get("state") or "") == "gate"
-        taxi = (flight.get("callsign") or "") in self._taxi_cs
-        agl = float(flight.get("alt_agl_ft", 0.0) or 0.0)
-        low = (not gate) and agl < 3000.0
+        if st:
+            mode = st.get("mode") or ""
+            on_ground = bool(st.get("on_ground", True))
+            parked = mode in ("park", "hold")
+            field = float((st.get("rwy") or {}).get("field_ft") or 0.0)
+            agl = 0.0 if on_ground else max(0.0, float(st.get("alt_ft") or 0.0) - field)
+            gate = parked
+            rolling = mode in ("takeoff", "rollout")
+            taxi = on_ground and not parked and not rolling
+            approach = mode in ("final_in", "final_cr")
+            climbing = mode == "climb"
+            going_around = mode == "go_around"
+            airborne = not on_ground and (approach or climbing or going_around)
+            gear_down = bool(gate or on_ground
+                             or (approach and agl < down_agl)
+                             or ((climbing or going_around) and agl < up_agl))
+            if rolling:
+                flap, slat = 0.3, 0.6          # 起飞襟翼（5~15 的样子），抬轮后收
+            elif climbing or going_around:
+                flap, slat = (0.15, 0.6) if agl < 1000.0 else (0.0, 0.0)
+            elif approach and agl < down_agl:
+                flap, slat = 0.8, 0.6
+            else:
+                flap, slat = 0.0, 0.0
+            landing_lites = bool(rolling or (approach and agl < down_agl)
+                                 or ((climbing or going_around) and agl < 1000.0))
+        else:
+            gate = (flight.get("state") or "") == "gate"
+            taxi = (flight.get("callsign") or "") in self._taxi_cs and not gate
+            # 池里一般只有海拔 alt_ft，没有"离地高度"。以前这里 `alt_agl_ft` 缺省成 0，
+            # 于是每架非机位的飞机都被判成"贴地"（low=True）——**所有巡航中的飞机
+            # 都放下了起落架、还带着襟翼**。真正的 AGL 得用海拔减本场标高。
+            try:
+                agl = float(flight.get("alt_agl_ft") or 0.0)
+            except (TypeError, ValueError):
+                agl = 0.0
+            if agl_ft is not None:
+                # 每帧推进那条路径给的实时离地高度，比池里那份出生值可信
+                try:
+                    agl = max(0.0, float(agl_ft))
+                except (TypeError, ValueError):
+                    pass
+            if agl <= 0.0:
+                field = getattr(self, "_ref_elev_ft", None)
+                field = float(field) if field is not None else 0.0
+                try:
+                    agl = max(0.0, float(flight.get("alt_ft") or 0.0) - field)
+                except (TypeError, ValueError):
+                    agl = 0.0
+            approach = (flight.get("state") or "").lower() == "approach"
+            climbing = (flight.get("state") or "").lower() in ("climb", "climbing")
+            going_around = (phase == "go_around")
+            rolling = False
+            airborne = not gate and not taxi
+            gear_down = bool(gate or taxi
+                             or (approach and not going_around and agl < down_agl)
+                             or (going_around and agl < up_agl))
+            if going_around:
+                # 复飞：轮子按收轮门限走，襟翼先收到 0.15、过 1 000 ft 收干净
+                flap, slat = (0.15, 0.6) if agl < 1000.0 else (0.0, 0.0)
+            elif approach and not taxi and agl < down_agl:
+                flap, slat = 0.8, 0.6
+            elif climbing and agl < 1000.0:
+                flap, slat = 0.15, 0.6
+            else:
+                flap, slat = 0.0, 0.0
+            landing_lites = bool(((approach and not going_around and not taxi
+                                   and agl < down_agl))
+                                 or (going_around and agl < 1000.0))
 
         val = {
-            "gear_ratio": 1.0 if (gate or low) else 0.0,
-            "flap_ratio": 0.8 if low else 0.0,
-            "slat_ratio": 0.6 if low else 0.0,
-            "speed_brake_ratio": 0.0,
+            "gear_ratio": 1.0 if gear_down else 0.0,
+            "flap_ratio": flap,
+            "slat_ratio": slat,
+            "speed_brake_ratio": 0.6 if (st and (st.get("mode") or "") == "rollout") else 0.0,
             # 停住的飞机发动机是关的；滑行中的给一点点，风扇会缓慢转
-            "thrust_ratio": (0.12 if taxi else 0.0) if gate else (0.35 if low else 0.6),
+            "thrust_ratio": 0.0 if gate else (0.12 if taxi else (0.35 if approach else 0.6)),
             # 灯光
             "nav_lites_on": 1.0,                                    # 红绿白航行灯：一直亮
             "beacon_lites_on": 1.0 if (taxi or not gate) else 0.0,  # 防撞灯：滑行开、停位关
-            "strobe_lites_on": 1.0 if (not gate) else 0.0,          # 频闪：只有起飞/进近开
+            "strobe_lites_on": 1.0 if airborne else 0.0,            # 频闪：离地/跑道滑跑才开
             "taxi_lites_on": 1.0 if taxi else 0.0,                  # 滑行灯：只有滑行开
-            "landing_lites_on": 1.0 if low else 0.0,                # 着陆灯：地面上一律不开
+            # 着陆灯：跑道上的滑跑/起飞/接地滑跑要开，机坪滑行不开
+            # （以前滑行阶段也算在 low 里，结果机坪上一路开着着陆灯，用户提过这个）
+            "landing_lites_on": 1.0 if landing_lites else 0.0,
         }
         prefix = "libxplanemp/controls/"
         return tuple(val.get(n[len(prefix):], 0.0) if n.startswith(prefix) else 0.0
@@ -630,10 +1128,18 @@ class TrafficManager(object):
 
     def _sync_instances(self, selected, hour):
         wanted = {f["callsign"]: f for f in selected}
+        now = time.time()
+        # 离场飞到 40 nm 被销毁的那几架，一段时间内别再按池里坐标重新造出来
+        if self._blocked:
+            for cs in [c for c, t in self._blocked.items() if t <= now]:
+                self._blocked.pop(cs, None)
+            for cs in list(self._blocked):
+                wanted.pop(cs, None)
 
-        # 1) 删掉不再需要的
+        # 1) 删掉不再需要的（已经落地停稳的那几架除外：它们虽然不再是"选中航班"，
+        #    但用户正看着它停在机位上，不能因为时刻表翻页就消失）
         for callsign in list(self._flights.keys()):
-            if callsign not in wanted:
+            if callsign not in wanted and callsign not in self._parked_cs:
                 self._destroy(callsign)
 
         # 2) 新建 / 更新
@@ -662,8 +1168,41 @@ class TrafficManager(object):
             if not cur:
                 cur = self._create(callsign, f, entry)
 
+            # 起降循环管着的那几架，位置**只**归每帧循环（tick_ground）写，这里一律不碰。
+            #
+            # 以前这里留了个"超过 1 秒没被每帧循环碰到就退回这里写"的兜底，看着很保险，
+            # 实际是"一架飞机两个写者"：主循环 0.5 秒写一次池里的原始高度（进场机是
+            # 出生高度 6825 ft），每帧循环写一次状态机正在下降的高度。只要有一次帧空档
+            # 超过 1 秒（真机日志里就有 1.036 秒的空档），兜底就触发，飞机被"抬"回
+            # 6825 ft，下一帧又被状态机拉下来——表现就是同一架飞机高度反复上下跳。
+            # 现在只留一个写者：每帧循环万一没跑，飞机停在原处（静止），绝不跳。
+            if cur and (callsign in self._taxi_cs or callsign in self._taxi
+                        or callsign == self._cycle_cs or callsign in self._parked_cs):
+                cur["flight"] = f        # 只换引用，让每帧循环读到的字段是新的
+                cur["ac_type"] = (f.get("ac_type") or "").upper()
+                # "地面/空中"只能由每帧那条路径写。这里以前无条件写 on_ground=True，
+                # 把一架还在五边上的进近机标成"地面"：标签/雷达/灯光就跟着在
+                # "地面"和"进近高度"之间每 0.5 秒翻一次——正是"频闪式跳动"。
+                # 起降循环管着的这架也一样，一律不碰它的位置和状态。
+                if callsign == self._cycle_cs:
+                    cur["cyc"] = True
+                continue
+
+            # 空中背景航班：每帧的 `tick_air` 是主写者。只要它最近跑过（`t_air` 很新），
+            # 这里只换引用、不插一脚；但万一 `tick_air` 根本没跑（用户实测"天空只有
+            # 一架在动"就是这条路径整体没生效），这里就顶上去按 0.5 秒一步推进——
+            # 宁可稍顿一下，也不能让整片天空定在出生点。
+            if cur and cur.get("driven") and (f.get("state") or "") != "gate":
+                if now - float(cur.get("t_air") or 0.0) < 1.2:
+                    cur["flight"] = f
+                    cur["ac_type"] = (f.get("ac_type") or "").upper()
+                    cur["on_ground"] = False
+                    continue
+
             if cur:
                 lat, lon = self._advance(callsign, f)
+                if callsign not in self._flights:
+                    continue      # 刚刚飞到边界被回收了，别再往回收掉的实例上写
                 heading = f.get("heading", 0.0)
                 # 滑行/推出的机头朝向由状态机给（推出去再转弯），不能每轮都取池里的机位朝向
                 _st = self._taxi.get(callsign)
@@ -676,14 +1215,23 @@ class TrafficManager(object):
                 # 飞机就会整架沉到地面以下，只露尾翼。
                 local = None
                 if f.get("state") == "gate":
-                    local = self.xp.probe_ground_local(lat, lon)
+                    # 走同一个带缓存的口子：停着的飞机只探一次地形。
+                    # 以前每 0.5 秒给十几架各打一次 4000 m 的射线，全挤在同一帧里，
+                    # 就是"隔半秒卡一下"的那一下。
+                    local = self._ground_local(callsign, lat, lon)
+                    if local is None and cur.get("local") is not None:
+                        # 探针打空：用上一帧的 y（机坪是平的），不要退回池里的海拔
+                        base = self.xp.world_to_local(lat, lon, 0.0)
+                        if base is not None:
+                            local = (float(base[0]), float(cur["local"][1]), float(base[2]))
                     if local is not None:
                         above = float(f.get("alt_agl_ft", 0.0) or 0.0) + offset
                         local = (local[0], local[1] + above * 0.3048, local[2])
                         self._ground_alt(lat, lon)      # 顺便打一行 [ALT] 诊断
+                        self._note_alt(callsign, float(local[1]) / 0.3048, "0.5秒刷新/地面")
 
                 ok = False
-                data = self._anim_values(f)
+                data = self._anim_values(f, self._taxi.get(callsign))
                 for inst in cur["insts"]:
                     # 多部件同位置叠加：机身 + 涂装层各自一个实例
                     if local is not None:
@@ -694,6 +1242,8 @@ class TrafficManager(object):
                             inst, lat, lon,
                             float(f.get("alt_ft", 0.0) or 0.0) + offset,
                             heading, 0.0, 0.0, data)
+                        self._note_alt(callsign, float(f.get("alt_ft", 0.0) or 0.0),
+                                       "0.5秒刷新")
                     if placed:
                         ok = True
                 if ok:
@@ -705,6 +1255,14 @@ class TrafficManager(object):
                     cur["heading"] = heading
                     cur["ac_type"] = (f.get("ac_type") or "").upper()
                     cur["on_ground"] = (f.get("state") == "gate")
+                    # 高度也得存下来：`tick_air` 每帧从 rec 里取当前高度往前推，
+                    # 这里不写它就只能去读池里的原始值（甚至直接 KeyError），
+                    # 结果是"刚建好的那几架永远停在出生点不动"。
+                    cur["alt_ft"] = float(f.get("alt_ft", 0.0) or 0.0)
+                    # 空中航班：从下一帧起位置归 `tick_air`（每帧一小步）。motion 关着
+                    # 就还是老样子，一直由这里每半秒摆一次。
+                    cur["driven"] = bool((self.cfg.get("motion") or {}).get(
+                        "enable", False)) and (f.get("state") or "") != "gate"
 
     def _create(self, callsign, flight, entry):
         """为一个 CSL 条目建实例组：条目有 N 个 obj 部件，就建 N 个重合的实例。
@@ -765,6 +1323,7 @@ class TrafficManager(object):
     def _destroy(self, callsign):
         rec = self._flights.pop(callsign, None)
         self._motion.pop(callsign, None)
+        self._gnd_probe.pop(callsign, None)      # 别忘了地面坐标缓存
         if not rec:
             return
         for inst in rec["insts"]:
@@ -817,15 +1376,58 @@ class TrafficManager(object):
                             chosen, src))
         return chosen
 
+    def _ground_ref_y(self):
+        """整场参考的局部 y（米）：只探一次，探不到就算了。
+
+        用途只有一个——某架飞机的探针第一次就打空时，给它一个"地面在哪"的兜底，
+        免得退回池里的海拔、和邻居差几十英尺。挑跑道头附近探，探针命中率高。
+        """
+        if self._gnd_ref_y_m is not None:
+            return self._gnd_ref_y_m
+        geom = getattr(self, "_gnd_ref_geom", None)
+        if not geom:
+            icao = getattr(self, "_ref_icao", None)
+            if icao:
+                geom, _how = self._runway_geom(icao)
+                self._gnd_ref_geom = geom
+        if not geom:
+            return None
+        for d in (0.0, 0.2, 0.5):
+            pt = ap.offset_position(geom["thr"][0], geom["thr"][1],
+                                    (geom["hdg"] + 180.0) % 360.0, d)
+            loc = self.xp.probe_ground_local(pt[0], pt[1])
+            if loc is not None:
+                self._gnd_ref_y_m = float(loc[1])
+                self.log("[ALT] 整场参考地面 y=%.1f m（跑道头附近探到）" % self._gnd_ref_y_m)
+                return self._gnd_ref_y_m
+        return None
+
     def _clear_all(self):
         for callsign in list(self._flights.keys()):
             self._destroy(callsign)
+        # 起降循环和滑行状态一并清掉：否则跑道锁会一直挂在"那架已经不存在的飞机"上，
+        # 关掉总开关再打开，就再也放不出下一架起降了
+        self._taxi_cs.clear()
+        self._taxi.clear()
+        self._parked_cs.clear()
+        self._alt_seen.clear()
+        self._bob_log.clear()
+        self._alt_hist.clear()
+        self._flk_log.clear()
+        self._cycle_cs = None
+        self._cycle_kind = None
+        self._cycle_free_at = 0.0
 
     # ------------------------------------------------------------ 简易位移
     def _advance(self, callsign, flight):
         """motion.enable 打开时按航向缓慢移动（基础版默认关闭，保持静态稳定）。"""
         if callsign in self._taxi_cs:
             return self._advance_taxi(callsign, flight)
+        # 停在机位上的飞机永远不动：`motion` 只管空中的。曾经这里没有这条判断，
+        # 一旦 motion 打开，机位上的飞机也会按池里 speed 沿机头方向"滑"出去，
+        # 漂到 8 nm 再被回弹——机坪上一片航班全在打滑。
+        if (flight.get("state") or "") == "gate":
+            return flight["lat"], flight["lon"]
         if not self.cfg.get("motion", {}).get("enable", False):
             return flight["lat"], flight["lon"]
 
@@ -845,9 +1447,16 @@ class TrafficManager(object):
         step_nm = speed * dt / 3600.0
         lat, lon = ap.offset_position(cur[0], cur[1], flight.get("heading", 0.0), step_nm)
 
-        max_drift = float(self.cfg.get("motion", {}).get("max_drift_nm", 8.0))
-        if ap.haversine_nm(lat, lon, base_lat, base_lon) > max_drift:
-            lat, lon = base_lat, base_lon
+        # 这里以前"漂出 max_drift_nm 就拉回池里的原点"：飞机飞出去几海里嗖地弹回来，
+        # 就是用户说的"一顿一顿/来回抽"。现在不回拉，改成和 tick_air 一样：
+        # 离机场太远就回收，过一会儿由池里别的航班顶上。
+        edge = float((self.cfg.get("circuit") or {}).get("despawn_nm", ctmod.DESPAWN_NM))
+        if self._field_lat is not None and ap.haversine_nm(
+                self._field_lat, self._field_lon, lat, lon) >= edge:
+            self._blocked[callsign] = time.time() + AIR_RESPAWN_S
+            self._air_hit += 1
+            self._destroy(callsign)
+            return base_lat, base_lon
         self._motion[callsign] = (lat, lon)
         return lat, lon
 
@@ -894,6 +1503,10 @@ class TrafficManager(object):
                 self._start_taxi_path(st)
             return st["lat"], st["lon"]
 
+        mode = st.get("mode") or "taxi"
+        if mode not in ("taxi", "taxi_in"):
+            return self._advance_cycle(callsign, st, dt)
+
         path = st.get("path") or []
         total = float(st.get("total") or 0.0)
         if len(path) < 2 or total <= 0.0:
@@ -911,20 +1524,971 @@ class TrafficManager(object):
 
         # 机头还没对准就把速度压下来：整体看上去是"减速转身、转身后加速滑出"
         ad = abs(diff)
+        base_v = taxi_v
+        if st.get("kind") == "dep":
+            # 去起飞要滑几公里（机型离跑道口本来就远），按 10 kt 级别的滑行速度走，
+            # 否则从廊桥滑到跑道口要二十多分钟
+            base_v = max(taxi_v, float((self.cfg["traffic"].get("taxi") or {})
+                                       .get("depart_taxi_mps", 5.0)))
+        elif st.get("kind") == "arr":
+            # 落地后进机位也走快点：真实落地后脱离跑道、滑到廊桥就是 10~15 kt，
+            # 用 5 kt 慢慢挪的话一趟落地要拖二十多分钟，用户根本等不到"停稳"
+            base_v = max(taxi_v, float((self.cfg["traffic"].get("taxi") or {})
+                                       .get("arrive_taxi_mps", 5.5)))
         if ad < 20.0:
-            spd = taxi_v
+            spd = base_v
         elif ad < 90.0:
-            spd = taxi_v * 0.55
+            spd = base_v * 0.55
         else:
-            spd = taxi_v * 0.30
+            spd = base_v * 0.30
         st["travelled"] = min(total, st["travelled"] + spd * dt)
         pos = self._walk(path, st["travelled"])
         if pos:
             st["lat"], st["lon"] = pos[0], pos[1]
         if st["travelled"] >= total - 1e-9:
-            st["mode"] = "hold"
-            self.log("[GATE] %s 滑到路线尽头，停在滑行道上等许可" % (st.get("cs") or "?"))
+            if st.get("kind") == "dep" and st.get("rwy"):
+                # 滑到跑道口了：先申请跑道，拿到才滑进去对正，否则在等待线上等
+                self._try_lineup(st)
+            elif st.get("kind") == "arr":
+                # 到达航班：路线尽头还不一定是机位，最后一段直线开进去
+                st["mode"] = "connect"
+                st["dist"] = 0.0
+            else:
+                st["mode"] = "hold"
+                self.log("[GATE] %s 滑到路线尽头，停在滑行道上等许可" % (st.get("cs") or "?"))
         return st["lat"], st["lon"]
+
+    # ------------------------------------------------------------ 起降阶段
+    def _advance_cycle(self, callsign, st, dt):
+        """起降状态机的非滑行阶段：进场、接地、滑跑、脱离、起飞、爬升。
+
+        所有阶段都只做两件事：改 ``st`` 里的 lat/lon/alt_ft/speed_kt/heading，
+        再切 ``mode``。摆飞机由 ``tick_ground`` 统一回写，所以这里不碰实例。
+
+        为什么按阶段拆这么细：飞机"瞬移"或"贴地滑行"只要有一个阶段算错，
+        画面上立刻就是穿模/跳变。拆开之后每一段都可以在 check_circuit.py 里断言。
+        """
+        g = st.get("rwy")
+        cs = st.get("cs") or callsign
+        if not g:
+            st["mode"] = "hold"
+            return st["lat"], st["lon"]
+
+        cfg_c = self.cfg.get("circuit") or {}
+        edge_nm = float(cfg_c.get("despawn_nm", ctmod.DESPAWN_NM))
+
+        # ---- 五边前段：从池里那个出生点斜着切向五边入口（真机叫"雷达引导"）
+        if st["mode"] == "final_in":
+            faf = st.get("faf") or ctmod.faf_point(g)
+            d_faf = ap.haversine_nm(st["lat"], st["lon"], faf[0], faf[1])
+            want = ap.bearing_deg(st["lat"], st["lon"], faf[0], faf[1])
+            st["heading"] = ctmod.turn_step(st["heading"], want, 3.0 * dt)   # 标准 3°/s
+            spd = min(float(st.get("speed_kt") or 190.0),
+                      float(cfg_c.get("approach_speed_kt", 190.0)))
+            st["speed_kt"] = spd
+            nlat, nlon, _dn = ctmod.advance(st["lat"], st["lon"], st["heading"], spd, dt)
+            st["lat"], st["lon"] = nlat, nlon
+            d_thr = ctmod.dist_to_thr(g, st["lat"], st["lon"])
+            # 目标高度取"五边入口该有的高度"（3° 在 8 nm 处 ≈ 场高 + 2546 ft），
+            # **不按当前距跑道头的距离算**。原因是这段是往外飞向五边入口的，
+            # 距跑道头会先变大：按距离算剖面，目标高度会跟着往上涨，飞机就
+            # "先掉下去、再爬回来"，看起来就是高度上下跳。固定成入口高度后，
+            # 这一段是纯下降（只降不升），到入口时正好落在 3° 剖面上。
+            tgt = ctmod.approach_alt_ft(g["field_ft"], ctmod.FAF_NM,
+                                        cap_ft=float(st.get("cap_alt") or 0.0) or None)
+            self._sink_alt(st, tgt, DESCENT_FPM_IN / 60.0 * dt, max_up_ft=0.0)
+            side_now = abs(ctmod.lateral_nm(g, st["lat"], st["lon"]))
+            if d_faf <= 0.35 and side_now <= 1.5:
+                # 必须"到了五边入口、而且横向已经收进来"才切五边。
+                # 只看"距跑道头不足 8 nm"是不行的：飞机可能正横着 6 nm 从旁边掠过，
+                # 那时候切五边就会绕着跑道转圈（实测接地航向 275°，正对跑道是 022°）。
+                st["mode"] = "final_cr"
+                st["dist_nm"] = d_thr
+                self.log("[CYCLE] %s 切上跑道 %s 五边：%.1f nm / %.0f ft"
+                         % (cs, g["name"], d_thr, st["alt_ft"]))
+            return st["lat"], st["lon"]
+
+        # ---- 五边后段：追着中心线前方 0.7 nm 的那个点飞（真机叫"切入五边"），
+        #      横向偏差会随着接近跑道头自然收敛到 0，不做任何位置吸附/瞬移
+        if st["mode"] == "final_cr":
+            d_now = ctmod.dist_to_thr(g, st["lat"], st["lon"])
+            # 横向还差得远时把瞄准点放远一点（切角约 30°），偏得少就贴着 0.7 nm 追，
+            # 这样既不会"横着切过去"，也不会在最后 1 nm 里猛打方向
+            side = abs(ctmod.lateral_nm(g, st["lat"], st["lon"]))
+            if side > 2.0:
+                # 追丢了（横向反而拉大）就退回去重新进近，绝不让它横着跑道穿过去
+                st["mode"] = "final_in"
+                st["cap_alt"] = st["alt_ft"]
+                self.log("[CYCLE] %s 五边偏出 %.1f nm，退回去重新进近" % (cs, side))
+                return st["lat"], st["lon"]
+            lead_nm = min(4.0, max(0.7, side * 5.0))
+            aim = ctmod.on_centerline(g, max(0.0, d_now - lead_nm))
+            want = ap.bearing_deg(st["lat"], st["lon"], aim[0], aim[1])
+            st["heading"] = ctmod.turn_step(st["heading"], want, 3.0 * dt)
+            spd = 160.0 if d_now > 2.0 else 145.0
+            st["speed_kt"] = spd
+            nlat, nlon, _dn = ctmod.advance(st["lat"], st["lon"], st["heading"], spd, dt)
+            st["lat"], st["lon"] = nlat, nlon
+            d_now = ctmod.dist_to_thr(g, st["lat"], st["lon"])
+            st["dist_nm"] = d_now
+            # 贴着 3° 剖面飞，但**不是直接赋值**：进场高度通常比剖面高一大截
+            # （例如入口处 6800 ft vs 剖面 4170 ft），直接赋值会让飞机"往下一瞬移"，
+            # 画面上就是一次很明显的掉高。这里按下降率追上去，几秒钟内收敛。
+            #
+            # 只降不升（max_up_ft=0）：以前允许按 400 ft/min 往回爬，而目标高度是按
+            # "当前位置到跑道头的距离"算的——飞机一边修正航向，这个距离就会来回抖，
+            # 目标跟着抖，飞机就一会儿爬一会儿降，看上去就是"高度上下不断跳"。
+            # 比剖面低的时候保持平飞，等剖面自己降下来，绝不往回爬。
+            self._sink_alt(st, ctmod.glide_alt_ft(g["field_ft"], d_now),
+                           DESCENT_FPM_CR / 60.0 * dt,
+                           max_up_ft=0.0)
+            if d_now <= ctmod.TOUCHDOWN_NM:
+                st["lat"], st["lon"] = ctmod.on_centerline(g, ctmod.TOUCHDOWN_NM)
+                st["mode"] = "rollout"
+                st["on_ground"] = True
+                # 高度不在这里"钉"到场高：接地点在 3° 剖面上还有约 38 ft
+                # （真机过跑道头就是这个量级），一下子抹平就是一次掉高，
+                # 交给下面的 rollout 用"拉平"的方式收掉。
+                st["speed_kt"] = 138.0
+                st["dist"] = 0.0
+                self.log("[CYCLE] %s 在跑道 %s 接地（航向 %03.0f），开始减速滑跑"
+                         % (cs, g["name"], st["heading"]))
+            return st["lat"], st["lon"]
+
+        # ---- 接地滑跑：沿跑道中线减速，减到 28 kt 或快到跑道尽头就转脱离
+        if st["mode"] == "rollout":
+            st["heading"] = g["hdg"]
+            spd = max(ctmod.ROLLOUT_END_KT, float(st.get("speed_kt") or 138.0) - 2.4 * dt)
+            st["speed_kt"] = spd
+            nlat, nlon, dn = ctmod.advance(st["lat"], st["lon"], g["hdg"], spd, dt)
+            st["lat"], st["lon"] = nlat, nlon
+            st["dist"] = float(st.get("dist") or 0.0) + dn * ctmod.NM_TO_M
+            # 接地后的"拉平"：从剖面上那几十英尺平滑落到场高，不再一步钉下去
+            self._sink_alt(st, g["field_ft"], FLARE_FPM / 60.0 * dt, max_up_ft=0.0)
+            left_m = g["len_m"] - float(st["dist"]) - 60.0
+            if spd <= ctmod.ROLLOUT_END_KT + 1e-6 or left_m <= 0.0:
+                idx, node_m = ctmod.vacate_node(self.taxiways, st.get("icao"),
+                                                st["lat"], st["lon"], g["hdg"], max_m=900.0)
+                if idx is not None:
+                    st["node"] = idx
+                    st["mode"] = "vacate"
+                    self.log("[CYCLE] %s 减速到 %.0f kt，从前方 %.0f m 的滑行道口脱离"
+                             % (cs, spd, node_m))
+                else:
+                    # 没有可用脱离口：直接走"直线进机位"的兜底路径，绝不停在跑道上
+                    st["mode"] = "connect"
+                    st["dist"] = 0.0
+                    self.log("[CYCLE] %s 跑道附近没有滑行道节点，直接滑向机位（兜底）" % cs)
+            return st["lat"], st["lon"]
+
+        # ---- 脱离：从跑道中线斜着切到最近的滑行节点
+        if st["mode"] == "vacate":
+            try:
+                npos = self.taxiways.node_pos(st.get("icao"), st.get("node"))
+            except Exception:
+                npos = None
+            if not npos:
+                st["mode"] = "connect"
+                return st["lat"], st["lon"]
+            d_m = ap.haversine_nm(st["lat"], st["lon"], npos[0], npos[1]) * ctmod.NM_TO_M
+            want = ap.bearing_deg(st["lat"], st["lon"], npos[0], npos[1])
+            st["heading"] = ctmod.turn_step(st["heading"], want, 20.0 * dt)
+            if d_m <= 6.0:
+                # 直接把当前点（不是节点）当路线起点：只差几米，不做位置吸附，
+                # 否则切阶段那一帧会跳一下
+                self._start_arrival_taxi(st, (st["lat"], st["lon"]))
+            else:
+                step_nm = min(d_m, 6.5 * dt) / ctmod.NM_TO_M
+                st["lat"], st["lon"] = ap.offset_position(st["lat"], st["lon"],
+                                                          st["heading"], step_nm)
+            return st["lat"], st["lon"]
+
+        # ---- 等待线：滑到跑道口但跑道正被占用，就地等着，空了再进
+        if st["mode"] == "hold_short":
+            self._try_lineup(st)
+            return st["lat"], st["lon"]
+
+        # ---- 对正：贴着跑道口把机头掰到跑道方位，然后原地起步
+        if st["mode"] == "lineup":
+            d_m = ap.haversine_nm(st["lat"], st["lon"], g["thr"][0], g["thr"][1]) * ctmod.NM_TO_M
+            want = ap.bearing_deg(st["lat"], st["lon"], g["thr"][0], g["thr"][1])
+            st["heading"] = ctmod.turn_step(st["heading"], want, 20.0 * dt)
+            if d_m <= 4.0 or (d_m <= 25.0 and ctmod.lineup_ok(g, st["heading"])):
+                st["lat"], st["lon"] = g["thr"]
+                st["heading"] = g["hdg"]
+                st["mode"] = "takeoff"
+                st["speed_kt"] = 0.0
+                st["dist"] = 0.0
+                st["alt_ft"] = g["field_ft"]
+                st["on_ground"] = True
+                self.log("[CYCLE] %s 在跑道 %s 入口对正，开始起飞滑跑" % (cs, g["name"]))
+            elif abs(ctmod.angle_diff(st["heading"], want)) < 70.0:
+                # 真机滑到跑道口是 10~15 kt，按 4.5 m/s 蹭过去等于 15 分钟才到，
+                # 这里按距离给速：几百米外 12 m/s，临近跑道口降到 6 m/s 免得冲过头
+                v = 12.0 if d_m > 250.0 else 6.0
+                step_nm = min(d_m, v * dt) / ctmod.NM_TO_M
+                st["lat"], st["lon"] = ap.offset_position(st["lat"], st["lon"],
+                                                          st["heading"], step_nm)
+            return st["lat"], st["lon"]
+
+        # ---- 起飞滑跑：跑道中线加速，到 145 kt 且跑够 700 m 就抬轮
+        if st["mode"] == "takeoff":
+            st["heading"] = g["hdg"]
+            spd = min(ctmod.ROTATE_KT, float(st.get("speed_kt") or 0.0) + 4.5 * dt)
+            st["speed_kt"] = spd
+            nlat, nlon, dn = ctmod.advance(st["lat"], st["lon"], g["hdg"], spd, dt)
+            st["lat"], st["lon"] = nlat, nlon
+            st["dist"] = float(st.get("dist") or 0.0) + dn * ctmod.NM_TO_M
+            st["alt_ft"] = g["field_ft"]
+            if spd >= ctmod.ROTATE_KT - 1e-6 and float(st["dist"]) >= ctmod.TAKEOFF_RUN_M:
+                st["mode"] = "climb"
+                st["on_ground"] = False
+                st["alt_ft"] = g["field_ft"] + 50.0
+                st["dist_nm"] = 0.0
+                self.log("[CYCLE] %s 抬轮离地：%.0f kt，离机场 %.1f nm 后销毁"
+                         % (cs, spd, edge_nm))
+            return st["lat"], st["lon"]
+
+        # ---- 爬升：沿跑道方位爬出去，出 6 nm 慢慢右转，到边界就销毁
+        if st["mode"] == "climb":
+            spd = min(250.0, float(st.get("speed_kt") or ctmod.ROTATE_KT) + 1.8 * dt)
+            st["speed_kt"] = spd
+            st["dist_nm"] = float(st.get("dist_nm") or 0.0) + spd * dt / 3600.0
+            if st["dist_nm"] > 6.0:
+                out_hdg = (g["hdg"] + 25.0) % 360.0
+                st["heading"] = ctmod.turn_step(st["heading"], out_hdg, 3.0 * dt)
+            nlat, nlon, _dn = ctmod.advance(st["lat"], st["lon"], st["heading"], spd, dt)
+            st["lat"], st["lon"] = nlat, nlon
+            st["alt_ft"] = float(st.get("alt_ft") or g["field_ft"]) + 2400.0 / 60.0 * dt
+            if ctmod.beyond_edge(st["lat"], st["lon"], g["thr"][0], g["thr"][1], edge_nm):
+                self._finish_cycle(st, "%s 爬升离场到 %.1f nm / %.0f ft，按设定移出画面"
+                                   % (cs, ctmod.dist_to_thr(g, st["lat"], st["lon"]),
+                                      st["alt_ft"]))
+            return st["lat"], st["lon"]
+
+        # ---- 进机位：路线尽头到机位之间的最后一段直线
+        if st["mode"] == "connect":
+            gate = (st.get("gate_lat"), st.get("gate_lon"))
+            if gate[0] is None or gate[1] is None:
+                st["mode"] = "park"
+                return st["lat"], st["lon"]
+            d_m = ap.haversine_nm(st["lat"], st["lon"], gate[0], gate[1]) * ctmod.NM_TO_M
+            if d_m <= 3.0:
+                st["lat"], st["lon"] = gate[0], gate[1]
+                st["heading"] = float(st.get("gate_hdg") or st["heading"])
+                st["mode"] = "park"
+                st["speed_kt"] = 0.0
+                st["alt_ft"] = g["field_ft"]
+                st["on_ground"] = True
+                self._parked_cs.add(cs)
+                st["parked_at"] = time.time()
+                self._trim_parked()
+                self._finish_cycle(st, "%s 落地后滑入机位 %s 停稳"
+                                   % (cs, st.get("gate_name") or "?"))
+                return st["lat"], st["lon"]
+            want = ap.bearing_deg(st["lat"], st["lon"], gate[0], gate[1])
+            st["heading"] = ctmod.turn_step(st["heading"], want, 15.0 * dt)
+            step_nm = min(d_m, 6.0 * dt) / ctmod.NM_TO_M
+            st["lat"], st["lon"] = ap.offset_position(st["lat"], st["lon"],
+                                                      st["heading"], step_nm)
+            return st["lat"], st["lon"]
+
+        # park / hold：位置不动，等下一次刷新
+        return st["lat"], st["lon"]
+
+    def _note_alt(self, callsign, alt_ft, writer):
+        """观感守卫：写入的高度一有"跳"或"来回"就记一行 [BOB]。
+
+        判据两条，都只在异常时触发：
+        1. 单步上跳 > 20 ft 或下跳 > 100 ft（正常进近一步最多 4.3 ft，1.5 秒帧空档
+           也才 65 ft；上跳几乎不可能）；
+        2. 最近 8 次写入里方向来回变 ≥ 2 次、幅度 ≥ 15 ft（这就是"上下不断跳动"）。
+        记下来龙去脉但不改任何位置——正常运行时一行都不会出现。
+        """
+        try:
+            alt = float(alt_ft)
+        except (TypeError, ValueError):
+            return
+        now = time.time()
+        prev = self._alt_seen.get(callsign)
+        self._alt_seen[callsign] = alt
+        hist = self._alt_hist.setdefault(callsign, [])
+        hist.append((now, alt, writer))
+        del hist[:-8]
+
+        # 两个写者来回抢：这一帧 A 把它摆到高处、下一帧 B 把它摆到低处，
+        # 画面上就是"在两个高度之间频闪式跳动"。只在**写者换了**、而且
+        # 方向真的来回时才报，正常下降/平飞一行都不会出现。
+        #
+        # 另外补一条**纯归属**判定：同一架在 0.7 秒内被另一个写者再写一次，
+        # 不管幅度大小都算违规——0.5 秒刷新和每帧循环抢同一架时，幅度可能
+        # 只差几十英尺（低于原来的 120 ft 门槛），但标签/灯光/起落架已经
+        # 开始一帧一个样了。真机日志里"频闪"就是从这个缝里漏过去的。
+        if hist:
+            t_last, v_last, w_last = hist[-1]
+            if w_last != writer and (now - t_last) < 0.7:
+                last = self._flk_log.get(callsign, -1.0e9)
+                if now - last >= 10.0:
+                    self._flk_log[callsign] = now
+                    self.log("[FLK] %s 0.7 秒内换了写者：%s %.0f ft → %s %.0f ft"
+                             "（间隔 %.2fs，这是两个写者抢同一架）"
+                             % (callsign, w_last, v_last, writer, alt,
+                                max(0.0, now - t_last)))
+        if len(hist) >= 3:
+            (t1, v1, w1), (t2, v2, w2), (t3, v3, w3) = hist[-3:]
+            d1, d2 = v2 - v1, v3 - v2
+            if (d1 * d2 < 0.0 and min(abs(d1), abs(d2)) > 120.0
+                    and (w1 != w2 or w2 != w3)):
+                last = self._flk_log.get(callsign, -1.0e9)
+                if now - last >= 20.0:
+                    self._flk_log[callsign] = now
+                    self.log("[FLK] %s 两个写者来回抢：%s %.0f ft → %s %.0f ft → "
+                             "%s %.0f ft（间隔 %.2fs/%.2fs）"
+                             % (callsign, w1, v1, w2, v2, w3, v3,
+                                max(0.0, t2 - t1), max(0.0, t3 - t2)))
+
+        if prev is not None:
+            d = alt - prev
+            if d > 20.0 or d < -100.0:
+                self._bob(callsign, writer, "单步 Δ%+.0f ft（%.0f → %.0f）" % (d, prev, alt))
+                return
+
+        if len(hist) < 6:
+            return
+        vals = [v for _t, v, _w in hist]
+        amp = max(vals) - min(vals)
+        turns, last = 0, 0
+        for a, b in zip(vals, vals[1:]):
+            dd = b - a
+            if abs(dd) < 2.0:
+                continue
+            s = 1 if dd > 0 else -1
+            if last and s != last:
+                turns += 1
+            last = s
+        if turns >= 2 and amp >= 15.0:
+            self._bob(callsign, writer, "来回 %d 次、幅度 %.0f ft（%.0f~%.0f）"
+                      % (turns, amp, min(vals), max(vals)))
+
+    def _bob(self, callsign, writer, what):
+        now = time.time()
+        if now - self._bob_log.get(callsign, -1.0e9) < 10.0:
+            return
+        self._bob_log[callsign] = now
+        ph = ""
+        st = self._taxi.get(callsign)
+        if st:
+            ph = " 阶段=%s" % (st.get("mode") or "?")
+        elif self._flights.get(callsign):
+            ph = " 阶段=%s" % ((self._flights[callsign].get("flight") or {}).get("state") or "?")
+        self.log("[BOB] %s 写者=%s%s %s" % (callsign, writer, ph, what))
+
+    @staticmethod
+    def _sink_alt(st, tgt_ft, max_step_ft, max_up_ft=None):
+        """高度朝目标值走，但每帧最多变 max_step_ft：下降率有上限，不会"掉下去"。
+
+        ``max_up_ft`` 给了就单独限制"往上走"的量（默认 None = 不限）。
+        进近段传 0，表示只降不升：目标高度一时偏高时飞机平飞等剖面，
+        而不是先爬上去再下来——"高度上下跳"就是这么来的。
+        """
+        cur = float(st.get("alt_ft") or 0.0)
+        tgt = float(tgt_ft or 0.0)
+        if tgt > cur:
+            step = max_step_ft if max_up_ft is None else min(max_step_ft, max_up_ft)
+            st["alt_ft"] = min(tgt, cur + step)
+        elif tgt < cur:
+            st["alt_ft"] = max(tgt, cur - max_step_ft)
+
+    def _trk(self, callsign, st, written, on_ground):
+        """起降循环那架每 2 秒摊一行真相：阶段 / 状态机高度 / 真正写下去的高度 /
+        距跑道头 / 距五边入口 / 航向 / 本场标高。只在排查时看，正常运行一天也就几百行。"""
+        now = time.time()
+        if now - self._trk_at.get(callsign, -1.0e9) < 2.0:
+            return
+        self._trk_at[callsign] = now
+        g = st.get("rwy") or {}
+        try:
+            d_thr = ctmod.dist_to_thr(g, st["lat"], st["lon"]) if g else 0.0
+        except Exception:
+            d_thr = 0.0
+        faf = st.get("faf") or (st["lat"], st["lon"])
+        self.log("[TRK] %s 阶段=%s alt=%.0f 写入=%.0f 距跑道头=%.2f 距FAF=%.2f "
+                 "航向=%.1f 地面=%s cap=%.0f 场高=%.0f"
+                 % (callsign, st.get("mode"), float(st.get("alt_ft") or 0), float(written),
+                    d_thr, ap.haversine_nm(st["lat"], st["lon"], faf[0], faf[1]),
+                    float(st.get("heading") or 0), "是" if on_ground else "否",
+                    float(st.get("cap_alt") or 0), float(g.get("field_ft") or 0)))
+
+    def _start_arrival_taxi(self, st, here):
+        """脱离跑道后从那个节点接上滑行道，朝机位方向走一段。"""
+        cs = st.get("cs")
+        if self._cycle_cs == cs:
+            # 一脱离跑道，跑道就空了：立刻放锁，让在等待线上等的那架可以进跑道，
+            # 这一架自己慢慢滑进机位（真机也是脱离跑道后跑道马上交给下一位）。
+            # 之前是等它"停稳"才放锁，结果一架落地把跑道占了十几分钟。
+            gap = max(0.0, float((self.cfg.get("circuit") or {}).get("gap_s", 12.0)))
+            self._cycle_cs = None
+            self._cycle_kind = None
+            self._cycle_free_at = time.time() + gap
+            self.log("[CYCLE] %s 已脱离跑道，跑道放开，可交给下一架使用" % cs)
+        icao = st.get("icao")
+        gate = (st.get("gate_lat"), st.get("gate_lon"))
+        if not icao or gate[0] is None:
+            st["mode"] = "connect"
+            return
+        d_m = ap.haversine_nm(here[0], here[1], gate[0], gate[1]) * ctmod.NM_TO_M
+        need = min(4000.0, max(250.0, d_m * 1.3 + 100.0))
+        try:
+            pts = self.taxiways.path(icao, st.get("node"), need,
+                                     first_dir=twmod.bearing_deg(here, gate))
+        except Exception:
+            pts = []
+        path = [here]
+        for p in pts:
+            if ap.haversine_nm(path[-1][0], path[-1][1], p[0], p[1]) * ctmod.NM_TO_M < 3.0:
+                continue
+            path.append(p)
+        total = 0.0
+        for i in range(1, len(path)):
+            total += ap.haversine_nm(path[i - 1][0], path[i - 1][1],
+                                     path[i][0], path[i][1]) * ctmod.NM_TO_M
+        st["path"] = path
+        st["total"] = total
+        st["travelled"] = 0.0
+        if len(path) < 2 or total < 30.0:
+            st["mode"] = "connect"
+            return
+        st["mode"] = "taxi_in"
+        self.log("[CYCLE] %s 接上滑行道进机位：%d 个节点，共 %.0f m"
+                 % (st.get("cs") or "?", len(path), total))
+
+    def _try_lineup(self, st):
+        """申请跑道上跑道：拿到锁就滑进去对正，拿不到就在等待线上等。
+
+        跑道锁是"谁要在跑道上动手（对正/滑跑/起飞/接地滑跑）谁占"，地面滑行不占。
+        这样一架从廊桥滑出来的飞机可以慢慢滑 10 分钟，同时另一架正常落地，
+        只有真正要上跑道的那一刻才互斥——和真机的场面运行是一个道理。
+        """
+        cs = st.get("cs")
+        now = time.time()
+        if self._cycle_cs and self._cycle_cs != cs:
+            if st.get("mode") != "hold_short":
+                st["mode"] = "hold_short"
+                self.log("[CYCLE] %s 到跑道 %s 等待线，跑道正被 %s 占用，先等着"
+                         % (cs, (st.get("rwy") or {}).get("name") or "?",
+                            self._cycle_cs))
+            return False
+        if now < self._cycle_free_at:
+            if st.get("mode") != "hold_short":
+                st["mode"] = "hold_short"
+                self.log("[CYCLE] %s 到跑道 %s 等待线，等前面的起降收尾"
+                         % (cs, (st.get("rwy") or {}).get("name") or "?"))
+            return False
+        self._cycle_cs = cs
+        self._cycle_kind = "dep"
+        st["mode"] = "lineup"
+        self.log("[CYCLE] %s 跑道空闲，滑入 %s 对正"
+                 % (cs, (st.get("rwy") or {}).get("name") or "?"))
+        return True
+
+    def _trim_parked(self, keep=4):
+        """机坪上"落地后停住"的飞机最多留 keep 架，多了按停稳时间先后移走。
+
+        不设上限的话，跑一晚插件，机位上会堆一排"落下来就不动了"的飞机，
+        而且每一架都占着每帧循环。移走的同时拉黑一会儿，免得下一轮刷新
+        立刻又把它按池里的空中坐标造出来（看起来像凭空冒出来）。
+        """
+        if len(self._parked_cs) <= keep:
+            return
+        order = sorted(self._parked_cs,
+                       key=lambda c: float((self._taxi.get(c) or {}).get("parked_at") or 0.0))
+        for cs in order[:len(self._parked_cs) - keep]:
+            self._parked_cs.discard(cs)
+            self._taxi_cs.discard(cs)
+            self._taxi.pop(cs, None)
+            self._blocked[cs] = time.time() + 120.0
+            self._destroy(cs)
+            self.log("[CYCLE] %s 在机位停够一段时间，移出画面（机坪最多留 %d 架落地机）"
+                     % (cs, keep))
+
+    def _finish_cycle(self, st, msg):
+        """一次起降结束：放掉跑道锁，隔几秒允许下一架；离场那架同时移出画面。"""
+        cfg_c = self.cfg.get("circuit") or {}
+        gap = max(0.0, float(cfg_c.get("gap_s", 12.0)))
+        cs = st.get("cs")
+        if self._cycle_cs == cs:
+            # 只有"当前确实占着跑道"的这架才需要放锁；落地后早就脱离跑道、
+            # 锁已经先放掉的那一架，最后停稳时不该再插一段冷却（会挡住别人）
+            self._cycle_cs = None
+            self._cycle_kind = None
+            self._cycle_free_at = time.time() + gap
+        self.log("[CYCLE] " + msg)
+        if st.get("mode") == "climb" or st.get("gone"):
+            # 离场到边界：直接销毁，并把这架拉黑一段时间，
+            # 否则下一次 0.5 秒刷新又会把它按池里的原始位置重新造出来（空中凭空冒出来）
+            self._taxi_cs.discard(cs)
+            self._taxi.pop(cs, None)
+            self._parked_cs.discard(cs)
+            self._blocked[cs] = time.time() + 900.0
+            self._destroy(cs)
+
+    def _ground_local(self, callsign, lat, lon):
+        """地面飞机摆放用的局部坐标 (x, y, z)，带地形高度缓存。
+
+        探针 `probe_ground_local` 每次都要从 4000 m 高往下打一次射线。每帧给每架打一次
+        既没必要（机坪是平的，几米内地面只差几厘米），也可能让帧时间出现尖峰——那本身
+        就是"卡一下"。所以：高度 y 缓存，只有挪动 ≥ 3 m 或超过 3 秒才重探；
+        水平 x / z 每帧现算（一次世界→局部换算，很便宜），位置照样是连续的。
+        """
+        if getattr(self.xp, "simulate", False):
+            return None
+        cache = self._gnd_probe.get(callsign)
+        now = time.time()
+        if cache is not None:
+            moved = ap.haversine_nm(cache[0], cache[1], lat, lon) * 1852.0
+            if moved < 3.0 and (now - cache[3]) < 3.0:
+                base = self.xp.world_to_local(lat, lon, 0.0)
+                if base is None:
+                    return None
+                return float(base[0]), float(cache[2]), float(base[2])
+        local = self.xp.probe_ground_local(lat, lon)
+        if local is None:
+            # 探针偶发打空（日志里出现过"地形探测未命中"）。以前这里直接返回 None，
+            # 上层就退回"经纬度 + 池里的海拔"，和探针给的局部 y 差着几十英尺——
+            # 探针一好一坏，停着的飞机就跟着一上一下。现在：挪动不大就继续用上一次
+            # 探到的 y（机坪是平的），完全没探过就用整场的参考 y。
+            if cache is not None:
+                base = self.xp.world_to_local(lat, lon, 0.0)
+                if base is None:
+                    return None
+                self._gnd_probe[callsign] = (lat, lon, float(cache[2]), now)
+                return float(base[0]), float(cache[2]), float(base[2])
+            ref_y = self._ground_ref_y()
+            if ref_y is None:
+                return None
+            base = self.xp.world_to_local(lat, lon, 0.0)
+            if base is None:
+                return None
+            self._gnd_probe[callsign] = (lat, lon, ref_y, now)
+            return float(base[0]), ref_y, float(base[2])
+        y = float(local[1])
+        if cache is not None:
+            # 探针本身带噪音：同一块机坪重探一次，y 能差几十厘米到一两米。
+            # 直接换上新的 y，视觉上就是"停着/滑着的飞机隔几秒轻轻抖一下"。
+            # 旧值还在就限速靠拢，一次最多 0.25 m（相当于 0.08 m/s，肉眼看不出）。
+            y = float(cache[2]) + max(-0.25, min(0.25, y - float(cache[2])))
+        self._gnd_probe[callsign] = (lat, lon, y, now)
+        return float(local[0]), y, float(local[2])
+
+    def _trail_snapshot(self, geom):
+        """拍一张"此刻谁在五边上、离跑道头多远"的快照：[(dist_nm, 呼号, 速度)]，按距离升序。
+
+        只收正在进近的（背景进近机 + 起降循环里还没落地的进场机），复飞中的不算——
+        它们已经在往上拉、要飞走了。这是"后机不许追上前机"的判据来源。
+        """
+        if not geom:
+            return []
+        rows = []
+        for cs, rec in list(self._flights.items()):
+            f2 = rec.get("flight") or {}
+            if (f2.get("state") or "").lower() != "approach" or rec.get("going_around"):
+                continue
+            p2 = rec.get("pos") or (f2.get("lat"), f2.get("lon"))
+            if not p2 or p2[0] is None or p2[1] is None:
+                continue
+            try:
+                rows.append((ctmod.dist_to_thr(geom, float(p2[0]), float(p2[1])),
+                             cs, float(f2.get("speed_kts") or 180.0)))
+            except (TypeError, ValueError, KeyError):
+                continue
+        for cs2, s2 in list(self._taxi.items()):
+            # 落地那架**在跑道上滑跑时也算"前机"**：不算的话，它一接地，后面的
+            # 跟队机就失去参照、按巡航速度直冲上来，然后在 2.5 nm 处排着队复飞
+            # （实测一架落地、后面两架接连复飞）。算进来它就会被压速、留在后面。
+            if s2.get("kind") != "arr":
+                continue
+            if s2.get("lat") is None or s2.get("lon") is None:
+                continue
+            try:
+                rows.append((ctmod.dist_to_thr(geom, float(s2["lat"]), float(s2["lon"])),
+                             cs2, float(s2.get("speed_kt") or 180.0)))
+            except (TypeError, ValueError, KeyError):
+                continue
+        rows.sort()
+        return rows
+
+    def tick_air(self):
+        """每帧把"背景空中航班"（天上那些不是在起降循环里的）往前挪一点。
+
+        为什么要有这个：
+        `[motion] enable` 以前只在 0.5 秒那一轮刷新里走一步——半秒攒一次位移，
+        于是要么天上整片飞机一动不动（出厂 `enable=false`，用户看到的正是这个），
+        要么每半秒跳 40 多米、漂出 `max_drift_nm` 又被"拉回原点"，一跳一跳地弹。
+        现在改成和滑行同一套：每帧走一小步，飞出去 `despawn_nm` 就回收、拉黑一会儿，
+        由池里别的航班顶上——天上永远是动的，也不会回弹。
+
+        只碰已经建好实例的空中航班；地面（机位）和起降循环管着的那几架不归这里，
+        它们各有各的写者（见 `_sync_instances` 的说明）。
+        """
+        if not (self.cfg.get("motion") or {}).get("enable", False):
+            return 0
+        if self._check_singleton():
+            return 0
+        if not self._flights:
+            return 0
+        now = time.time()
+        edge = float((self.cfg.get("circuit") or {}).get("despawn_nm", ctmod.DESPAWN_NM))
+        geom = None
+        if self._ref_icao:
+            geom, _how = self._runway_geom(self._ref_icao)
+        fl_lat, fl_lon = self._field_lat, self._field_lon
+        offset = float(self.cfg["traffic"].get("gate_alt_offset_ft", 0.0) or 0.0)
+        # 同一五边上"谁在前、谁在后"：每帧拍一张快照，给下面"后机不许追上前机"用
+        trail = self._trail_snapshot(geom)
+        moved = 0
+        failed = 0
+        touched = 0                         # 这一轮真正试过写的架数（心跳用）
+        for cs, rec in list(self._flights.items()):
+            # 谁管这架，已经写死的规则：滑行/起降循环里的（`_taxi`/`_taxi_cs`）
+            # 以及当前占着跑道的那架（`_cycle_cs`），一律不碰。只认 `_taxi_cs` 不够：
+            # 那份集合在换机场、关滑行、停稳清场时会被 clear，而 `_taxi`/`_cycle_cs`
+            # 里可能还留着这一架的进场状态——那时两个写者就会你一下我一下地抢同一架
+            # 进近机，画面上正是"在地面和进近高度之间频闪式跳动"。
+            if cs in self._taxi_cs or cs in self._taxi or cs == self._cycle_cs:
+                continue                       # 起降循环自己写，别抢
+            f = rec.get("flight") or {}
+            st = (f.get("state") or "").lower()
+            if st == "gate" or not rec.get("insts"):
+                continue
+            pos = rec.get("pos") or (f.get("lat"), f.get("lon"))
+            if not pos or pos[0] is None or pos[1] is None:
+                continue
+            # 每架飞机自带时钟：以前全场共用 `_air_at`，第一次调用 dt=0、
+            # 之后只要有一次被别处重置或时间没走，整片天空就永远算不出位移。
+            dt = now - float(rec.get("t_air") or now)
+            dt = max(0.0, min(0.5, dt))
+            rec["t_air"] = now
+            lat, lon = float(pos[0]), float(pos[1])
+            driven = bool(rec.get("driven"))
+            # rec 里没有就用池里的出生值兜底：绝不 KeyError。真机上一旦这里抛异常，
+            # 每帧都抛一遍，整片天空就停在出生点——表现就是"天上的飞机根本没动"。
+            alt = rec.get("alt_ft")
+            alt = float(alt) if alt is not None else float(f.get("alt_ft") or 0.0)
+            hdg = rec.get("heading")
+            hdg = float(hdg) if (driven and hdg is not None) else float(f.get("heading") or 0.0)
+            spd = float(f.get("speed_kts") or 0.0) or 180.0
+            field_elev = float(self._ref_elev_ft or 0.0)
+            # ---- 前后间隔：同一五边上不许后机追上前机。
+            #
+            # 池子按 3 NM 一架铺开，但"真正落地那架"会从 190 kt 一路减速到 145 kt，
+            # 后面按池里 240~320 kt 平飞的背景机就会慢慢贴上来，最后几架在同一高度
+            # 上排成一串（用户看到的"三四架同时同高度进近"）。这里两件事：
+            #   1) 间距 < 3 NM：把速度压到前机的速度，间距不再缩小；
+            #   2) 间距 < 2 NM：停止下降、平飞跟队，避免同高度叠在一起。
+            sep_warn = rec.get("sep_warn")
+            seg_close = False
+            if geom and st == "approach" and not rec.get("going_around"):
+                gap = None
+                try:
+                    d_me = ctmod.dist_to_thr(geom, lat, lon)
+                    ahead = [t for t in trail if t[1] != cs and t[0] < d_me - 0.05]
+                    if ahead:
+                        gap = d_me - ahead[-1][0]
+                        if not sep_warn and gap < APPROACH_SEP_NM:
+                            rec["sep_warn"] = sep_warn = True
+                            self.log("[AIR] %s 与前机 %s 只剩 %.1f nm（<%.1f），压速跟飞"
+                                     % (cs, ahead[-1][1], gap, APPROACH_SEP_NM))
+                        if gap < APPROACH_SEP_NM:
+                            spd = min(spd, max(120.0, ahead[-1][2]))
+                        if gap >= APPROACH_SEP_NM:
+                            rec["sep_warn"] = sep_warn = False
+                except (TypeError, ValueError, KeyError):
+                    gap = None
+                seg_close = gap is not None and gap < APPROACH_SEP_HOLD_NM
+            # 复飞：背景进近机到了跑道头附近还没被起降循环接走，就拉起来飞走。
+            # 不然它会以两千英尺的高度从跑道上空平飞过去，看着就是穿模。
+            # 一旦拉起就**记住**（`rec["going_around"]`），直到飞出边界被回收：
+            # 不然它越过门限之后又变回"进近"，高度冻住、轮子还挂着。
+            #
+            # 门限从 2.5 nm 收到 1.5 nm：前面那架落地后要滑跑、脱离才放开跑道，
+            # 跟队机按 3 nm 间隔跟上来时正好在 2.5 nm 前后——按老门限它会在跑道
+            # 刚放开的那一刻排着队复飞（实测一架落地、后面两架接连复飞）。
+            # 放到 1.5 nm 就给了前机脱离的时间，落地一架、接走一架。
+            going_around = bool(rec.get("going_around"))
+            if geom and st == "approach" and not going_around:
+                try:
+                    if ctmod.dist_to_thr(geom, lat, lon) < GO_AROUND_NM:
+                        going_around = True
+                        rec["going_around"] = True
+                        self.log("[AIR] %s 到跑道头还没被接走，按复飞拉起（离地 %.0f ft）"
+                                 % (cs, max(0.0, alt - field_elev)))
+                except (TypeError, ValueError, KeyError):
+                    pass
+            if going_around:
+                # 复飞是连续爬升：拉到 `GO_AROUND_CAP_AGL` 离地再平飞飞走
+                if max(0.0, alt - field_elev) < GO_AROUND_CAP_AGL:
+                    alt += GO_AROUND_FPM / 60.0 * dt
+            lat, lon = ap.offset_position(lat, lon, hdg, spd * dt / 3600.0)
+            # 进近机沿 3° 剖面往下走。以前每帧只挪水平位置、把高度冻在出生值，
+            # 于是 4 000 ft 上下那几架一路平飞掠过机场，起落架也就永远不收不放
+            # （用户看到的"起落架该放的时候没放"就是这个）。
+            # 复飞中不许往下压，否则 1 800 fpm 的拉起会被剖面的下降覆盖掉。
+            if geom and st == "approach" and not going_around:
+                try:
+                    tgt = ctmod.glide_alt_ft(
+                        float(geom.get("field_ft") or field_elev),
+                        ctmod.dist_to_thr(geom, lat, lon))
+                    if alt > tgt + 5.0 and not seg_close:
+                        alt = max(tgt, alt - DESCENT_FPM_IN / 60.0 * dt)
+                except (TypeError, ValueError, KeyError):
+                    pass
+            agl_live = max(0.0, alt - field_elev)
+            self._air_nm += spd * dt / 3600.0
+            if fl_lat is not None and ap.haversine_nm(
+                    fl_lat, fl_lon, lat, lon) >= edge:
+                # 飞出边界：销毁 + 拉黑一会儿。不拉黑的话下一轮刷新马上又按池里
+                # 那个原位置把它建出来，就成了"飞到天边突然弹回来"。
+                self._blocked[cs] = now + AIR_RESPAWN_S
+                self._destroy(cs)
+                self._air_hit += 1
+                continue
+            data = self._anim_values(f, None, agl_live,
+                                     "go_around" if going_around else None)
+            ok = False
+            touched += 1
+            for inst in rec["insts"]:
+                if self.xp.set_instance_position(inst, lat, lon, alt + offset,
+                                                 hdg, 0.0, 0.0, data):
+                    ok = True
+            if not ok:
+                failed += 1
+                continue
+            rec["pos"] = (lat, lon)
+            rec["alt_ft"] = alt
+            rec["heading"] = hdg
+            rec["driven"] = True
+            rec["on_ground"] = False
+            rec["cyc"] = False
+            moved += 1
+            # 这里以前不打点：一旦这架被别处（刷新、起降循环）用另一个高度抢写过，
+            # "频闪"就查不出来。现在每帧都记一次，写者标记写明是"每帧推进"。
+            self._note_alt(cs, alt + offset, "每帧推进/空中")
+        self._air_moved = moved
+        self._air_fail = failed
+        # 一分钟一行，给"天上的飞机到底动没动"留个可查的账：累计航程在涨 = 在飞。
+        # 第一次跑完也会立刻打一行（`_air_log_at` 初始 0），这样日志里一定能看到
+        # 这条路径是活的；写失败几架也一起报出来——那是"实例没建好/写不进去"的信号。
+        if now - self._air_log_at >= 60.0:
+            self._air_log_at = now
+            # 逐机明细：出问题时能直接看出"哪一架、多高、多远"，
+            # 不用再靠用户描述画面。八架也就一行。
+            detail = []
+            for cs in sorted(self._flights):
+                rec = self._flights[cs]
+                if not rec.get("driven"):
+                    continue
+                pos = rec.get("pos")
+                f = rec.get("flight") or {}
+                d = 0.0
+                if pos and self._field_lat is not None:
+                    d = ap.haversine_nm(self._field_lat, self._field_lon, pos[0], pos[1])
+                detail.append("%s %.0fft/%.1fnm%s" % (
+                    cs, float(rec.get("alt_ft") or 0.0), d,
+                    "/地面" if rec.get("on_ground") else ""))
+            self.log("[AIR] 空中 %d 架在飞（试写 %d 架，写失败 %d 架），累计航程 %.1f NM，"
+                     "已飞出边界回收 %d 架 | %s"
+                     % (moved, touched, failed, self._air_nm, self._air_hit,
+                        ", ".join(detail[:10]) or "-"))
+        return moved
+
+    def claim_singleton(self):
+        """启动时把自己登记成"当前唯一在跑的司机"。
+
+        写在 `MyCslTraffic\\logs\\owner.json` 里。老实例的回调就算还活着，
+        下一次 `_check_singleton()` 也会看到"文件里换人了而且刚写过"→自动让位。
+        """
+        if os.environ.get("MYCSL_NO_LEASE"):
+            # 离线自检/预检跑的是真实入口，但它不该去抢真机插件的租约
+            self._owner_at = time.time() + 3600.0
+            return
+        now = time.time()
+        try:
+            d = os.path.dirname(self._owner_path)
+            if d and not os.path.isdir(d):
+                os.makedirs(d, exist_ok=True)
+            with open(self._owner_path, "w", encoding="utf-8") as fh:
+                json.dump({"id": self._inst_id, "at": now}, fh)
+        except Exception as exc:
+            self.log("[DUP] 单实例锁写不进去（%s），本实例照常工作" % exc)
+            return
+        self._owner_at = now
+        self.log("[DUP] 本实例 id=%s 已登记；若日志里出现两个不同 id 都在跑，就是重载残留"
+                 % self._inst_id)
+
+    def _check_singleton(self):
+        """每帧调一次、每秒最多读一次盘：发现别的实例在写这个文件，就自己让位。
+
+        返回 True = 本实例不该再写任何飞机（调用方直接 return）。
+        """
+        if self.duplicate:
+            return True
+        if os.environ.get("MYCSL_NO_LEASE"):
+            return False
+        now = time.time()
+        if now - self._owner_at < 1.0:
+            return False
+        self._owner_at = now
+        try:
+            with open(self._owner_path, "r", encoding="utf-8") as fh:
+                info = json.load(fh)
+            other = str(info.get("id") or "")
+            other_at = float(info.get("at") or 0.0)
+        except Exception:
+            # 文件被删了/坏了：我自己续上
+            try:
+                with open(self._owner_path, "w", encoding="utf-8") as fh:
+                    json.dump({"id": self._inst_id, "at": now}, fh)
+            except Exception:
+                pass
+            return False
+        if not other or other == self._inst_id:
+            try:
+                with open(self._owner_path, "w", encoding="utf-8") as fh:
+                    json.dump({"id": self._inst_id, "at": now}, fh)
+            except Exception:
+                pass
+            return False
+        age = now - other_at
+        if age < 3.0:
+            self.duplicate = True
+            self.log("[DUP] 发现另一个实例 id=%s 正在运行（%.1f 秒前还在写），"
+                     "本实例 id=%s 立刻让位——同一架飞机两个写者，正是"
+                     "「在地面和进近高度之间跳」的来源" % (other, age, self._inst_id))
+            return True
+        # 对方超过 3 秒没动静：认定是重载残留，我接管
+        try:
+            with open(self._owner_path, "w", encoding="utf-8") as fh:
+                json.dump({"id": self._inst_id, "at": now}, fh)
+        except Exception:
+            pass
+        self.log("[DUP] 上一个实例 id=%s 已经 %.1f 秒没写，判定为残留，本实例 id=%s 接管"
+                 % (other, age, self._inst_id))
+        return False
+
+    def tick_ground(self):
+        """每帧把"正在滑行的那几架"往前挪一点（由每帧循环调用，不走 0.5 秒刷新）。
+
+        为什么要有这个：
+        位置以前只在 0.5 秒一次的刷新里算，dt 攒了半秒，于是飞机"跳"半秒的位移，
+        看上去就是一顿一顿。这里用同一套状态机，只是把调用频率提到每帧（60 Hz），
+        每步位移就只剩几厘米，视觉上才连得起来；速度和路线不受影响（dt 累进，总量一样）。
+
+        只碰已经在滑的那几架（`_taxi_cs`），不选航班、不打分、不动机位，
+        没人在滑时立刻返回——开销近似 0。
+
+        这些飞机的位置**由这里独占**：主循环 0.5 秒那轮会跳过它们（见 `_sync_instances`）。
+        两个写者各按自己的时间点算一次位置、各探一次地形，就会在 0.5 秒的边界上出现
+        周期性的"一小跳"——这正是"还差一点不顺"的来源。若这里超过 1 秒没被调用
+        （比如循环没注册上），主循环会自动接手，飞机不会僵在原地。
+        """
+        if self._check_singleton():
+            return 0
+        if not (self._taxi_cs or self._cycle_cs) or not self._flights:
+            return 0
+        offset = float(self.cfg["traffic"].get("gate_alt_offset_ft", 0.0) or 0.0)
+        moved = 0
+        # 起降循环那架也要算进来：万一它被挤出 `_taxi_cs`（换机场、清场、
+        # 时刻表翻页都会改这份集合），至少还有每帧这条路接着推，不会僵在半空。
+        roster = set(self._taxi_cs)
+        if self._cycle_cs:
+            roster.add(self._cycle_cs)
+        for cs in list(roster):
+            rec = self._flights.get(cs)
+            if not rec or not rec.get("insts"):
+                continue
+            f = rec.get("flight") or {}
+            lat, lon = self._advance_taxi(cs, f)
+            st = self._taxi.get(cs) or {}
+            heading = st.get("heading")
+            heading = float(f.get("heading", 0.0)) if heading is None else float(heading)
+            on_ground = bool(st.get("on_ground", True)) if st else True
+            alt_ft = float(st.get("alt_ft") or 0.0) if st else float(f.get("alt_ft", 0.0) or 0.0)
+            data = self._anim_values(f, st or None)
+
+            if on_ground:
+                # 和主循环同一条路径：地面位置用局部坐标，不做海拔换算；高度走缓存
+                local = self._ground_local(cs, lat, lon)
+                if local is None:
+                    # 探针彻底没戏时，宁可继续用上一帧的局部坐标，也不退回池里的海拔：
+                    # 那个值比探针高几十英尺，一换就是一跳。
+                    local = rec.get("local")
+                    if local is not None:
+                        base = self.xp.world_to_local(lat, lon, 0.0)
+                        if base is not None:
+                            local = (float(base[0]), float(local[1]), float(base[2]))
+                if local is not None:
+                    above = offset
+                    if not st:
+                        above += float(f.get("alt_agl_ft", 0.0) or 0.0)
+                    if above:
+                        local = (local[0], local[1] + above * 0.3048, local[2])
+                if local is None:
+                    # 真的没有任何局部坐标可用：这一帧干脆不写，飞机留在原处。
+                    # 退回"经纬度 + 池里的海拔"会让它瞬间沉十几米——那就是"一上一下"。
+                    break_out = True
+                else:
+                    break_out = False
+                for inst in rec["insts"]:
+                    if break_out:
+                        continue
+                    self.xp.set_instance_local(inst, local[0], local[1], local[2],
+                                               heading, 0.0, 0.0, data)
+                if break_out:
+                    continue
+                written = float(local[1]) / 0.3048
+            else:
+                # 空中（进近/起飞/爬升）：直接给经纬度 + MSL 英尺，让 X-Plane 自己算海拔
+                local = None
+                for inst in rec["insts"]:
+                    self.xp.set_instance_position(
+                        inst, lat, lon, alt_ft + offset, heading, 0.0, 0.0, data)
+                written = alt_ft
+            rec["pos"] = (lat, lon)
+            rec["local"] = local
+            rec["heading"] = heading
+            rec["on_ground"] = on_ground
+            rec["alt_ft"] = alt_ft
+            rec["cyc"] = True
+            # 只记"这一次真正写下去的高度"，一架一帧一条。
+            # 以前地面这架会先记池里的海拔（1625 ft）再记探针局部 y（1663 ft），
+            # 中间那 38 ft 是成都的大地水准面差，不是飞机在动——自己给自己报了一堆假警。
+            self._note_alt(cs, written, "每帧循环/地面" if on_ground else "每帧循环/空中")
+            if cs == self._cycle_cs:
+                self._trk(cs, st, written, on_ground)
+            moved += 1
+        now = time.time()
+        gap = (now - self._gnd_tick_at) if self._gnd_tick_at else 0.0
+        self._gnd_tick_at = now
+        self._gnd_steps += 1
+        self._gnd_moved += moved
+        if gap > self._gnd_max_gap:
+            self._gnd_max_gap = gap
+        if not self._gnd_log_at:
+            self._gnd_log_at = now
+        elif now - self._gnd_log_at >= 30.0:
+            # 一行诊断：真机上一眼能看出每帧循环到底跑到了多少 Hz（60 才叫每帧），
+            # 以及有没有"漏帧"（最大间隔远大于 1/Hz 说明这几帧被别的东西拖住了）。
+            if self._gnd_moved:
+                self.log("[GATE] 每帧推进 %.1f 次/秒，最长空档 %.3f 秒（共挪 %d 次/30 秒），"
+                         "在循环=%s（共 %d 架）；次数明显低于帧率说明循环没跑到每帧"
+                         % (self._gnd_steps / (now - self._gnd_log_at),
+                            self._gnd_max_gap, self._gnd_moved,
+                            ",".join(sorted(self._taxi_cs)) or "无", len(self._taxi_cs)))
+            self._gnd_steps = 0
+            self._gnd_moved = 0
+            self._gnd_max_gap = 0.0
+            self._gnd_log_at = now
+        return moved
 
     @staticmethod
     def _walk(path, travelled):
@@ -949,7 +2513,8 @@ class TrafficManager(object):
         """推出到位后取一条路线：从最近的滑行节点沿中心线往前，机头交给转向去追。"""
         icao = st.get("icao") or getattr(self, "_taxi_icao", None)
         node = st.get("node")
-        taxi_m = max(20.0, float((self.cfg["traffic"].get("taxi") or {}).get("taxi_m", 300.0)))
+        taxi_m = max(20.0, float(st.get("taxi_len")
+                                 or (self.cfg["traffic"].get("taxi") or {}).get("taxi_m", 300.0)))
         if not icao or node is None:
             st["mode"] = "hold"
             return
@@ -959,7 +2524,12 @@ class TrafficManager(object):
         except Exception:
             st["mode"] = "hold"
             return
-        pts = self.taxiways.path(icao, node, taxi_m, first_dir=twmod.bearing_deg(here, npos))
+        if st.get("kind") == "dep" and st.get("rwy"):
+            # 去起飞：路线方向取"从节点朝跑道头"，这样才是通往跑道口的路线
+            first_dir = twmod.bearing_deg(npos, st["rwy"]["thr"])
+        else:
+            first_dir = twmod.bearing_deg(here, npos)
+        pts = self.taxiways.path(icao, node, taxi_m, first_dir=first_dir)
         path = [here]
         for p in pts:
             if ap.haversine_nm(path[-1][0], path[-1][1], p[0], p[1]) * 1852.0 < 3.0:
@@ -984,10 +2554,12 @@ class TrafficManager(object):
         self._clear_all()
         self.xp.unload_ready_objects()
         self._ground_cache.clear()
+        self._gnd_probe.clear()
 
     # ------------------------------------------------------------ 摘要
     def live_summary(self, limit=40):
         """给游戏内面板用的在飞航班列表（按距离由近到远）。"""
+        field_icao = (self.last_report or {}).get("airport") or ""
         out = []
         for callsign, rec in self._flights.items():
             f = rec.get("flight") or {}
@@ -999,6 +2571,9 @@ class TrafficManager(object):
                 "dist_nm": float(f.get("dist_nm") or 0.0),
                 "alt_ft": float(f.get("alt_ft") or 0.0),
                 "cn": bool(f.get("is_cn")),
+                # 面板是 ASCII 字体（不能用箭头），航段统一走 pool.route_label：
+                # 地面那架锚定本场（本场-下一站），不会被读成"在别的机场起飞"
+                "route": poolmod.route_label(f, field_icao),
             })
         out.sort(key=lambda x: x["dist_nm"])
         return out[:limit]
@@ -1022,6 +2597,11 @@ class TrafficManager(object):
             agl = float(f.get("alt_agl_ft") or 0.0)
             state = f.get("state") or ""
             ground = state == "gate" or agl <= 1.0
+            cyc = bool(rec.get("cyc")) or bool(rec.get("driven"))
+            if cyc:
+                # 起降循环/每帧推进里的飞机：地面/空中和高度都取上一帧真正写出去的值
+                ground = bool(rec.get("on_ground"))
+                agl = 0.0 if ground else max(0.0, float(rec.get("alt_ft") or 0.0))
             local = rec.get("local")
             if ground and local is None:
                 # 实例本帧还没摆过（刚建好/刚换机场）时现算一次探针高度，
@@ -1030,7 +2610,7 @@ class TrafficManager(object):
                     local = self.xp.probe_ground_local(lat, lon)
                 except Exception:
                     local = None
-            alt_ft = float(f.get("alt_ft") or 0.0)
+            alt_ft = float(rec.get("alt_ft") or 0.0) if cyc else float(f.get("alt_ft") or 0.0)
             if ground and alt_ft <= 0.0:
                 alt_ft = float(self._ground_alt(lat, lon) or 0.0)
             out.append({
@@ -1045,6 +2625,31 @@ class TrafficManager(object):
                 "local": local,
             })
         out.sort(key=lambda x: x["callsign"])
+        return out
+
+    def radar_items(self):
+        """雷达窗口用：在飞目标的实时位置 + 机头 + 高度/地面 + 状态 + 航线标签。
+
+        位置取 ``map_items()`` 的 ``rec["pos"]``（真正摆放实例的经纬度），
+        滑行中的飞机才会在雷达上跟着动，而不是钉在机位上。
+        航线走 ``pool.route_label``，地面那架锚定本场（本场-下一站）。
+        """
+        field_icao = (self.last_report or {}).get("airport") or ""
+        out = []
+        for it in self.map_items():
+            f = (self._flights.get(it["callsign"]) or {}).get("flight") or {}
+            state = f.get("state") or ""
+            out.append({
+                "callsign": it["callsign"],
+                "lat": it["lat"],
+                "lon": it["lon"],
+                "heading": it["heading"],
+                "alt_ft": it["alt_ft"],
+                "on_ground": bool(it["on_ground"]),
+                "state": "gate" if it["on_ground"] else state,
+                "type": it["ac_type"],
+                "route": poolmod.route_label(f, field_icao),
+            })
         return out
 
     def summary_line(self):

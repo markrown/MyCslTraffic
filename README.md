@@ -1,4 +1,4 @@
-﻿# MyCslTraffic — X-Plane 12 本地航班池 AI 交通
+# MyCslTraffic — X-Plane 12 本地航班池 AI 交通
 
 **Offline flight-pool AI traffic for X-Plane 12** · 纯离线 · 不联网 · 不碰 ADS-B
 
@@ -21,20 +21,27 @@ The English text below is only a repository introduction for international users
 进游戏后按**你所在的机场**和**模拟时间**挑航班，用你本机已装好的 **X-CSL** 模型把飞机摆到机场里 ——
 进近、离场、停廊桥、高空飞越都有。不联网、不读 ADS-B、不下载模型，你的机模库就是它的全部素材。
 
-- **14 个大陆枢纽航班池 + 1 个全局保底池**，共 634 条示例航班，进哪个机场就自动切哪个池
+- **14 个大陆枢纽航班池 + 1 个全局保底池**，共 596 条示例航班（588 条带起讫 + 8 条保底），进哪个机场就自动切哪个池
 - **四档流量**：低 5 / 中 15 / 高 25 / 极高 35，任何档位至少 5 架，20 nm 之外不选
-- **按真实涂装配机型**：本机 IVAO_CSL 实测 5303 条涂装、91 种机型、1375 家航司，池里 634 条航班全部精确命中本航司涂装
+- **按真实涂装配机型**：本机 IVAO_CSL 实测 5303 条涂装、91 种机型、1375 家航司，池里 596 条航班全部精确命中本航司涂装
 - **停在真实机位**：14 个机场 3843 个机位取自 apt.dat，就近选位，并分几架到 250–1000 m 外，保留机坪纵深
 - **地面有动作**：倒车推出（机头朝向不变）→ 贴滑行中心线边走边转滑出
-- **进离港时刻表**：当日班次、机型、按实时风选使用跑道（平行跑道分到场/离场），可翻页、可导 CSV
+- **进离港时刻表**：当日班次、机型、航线（起飞机场-到达机场）、按实时风选使用跑道（平行跑道分到场/离场），可翻页、可导 CSV
+- **每架知道自己从哪到哪**：池里每条航班都有一对机场码（`dep_icao` / `arr_icao`），进近就从起飞机场那个方向进场、离场朝目的地走；
+  列表里地面那架显示的是「本场-下一站」（`ZUUU-ZULZ`），不会被读成在别的机场起飞；
+  默认 14 个池已整体重生成、每条自带起讫（588 条）；自己改的池没填也没关系，按呼号确定性派生（同一呼号永远同一对），只算方位
 - **标签两套**：默认地图上的航班号+高度（XPLMMap 图层，不占槽位、不影响 TCAS）、座舱视野里的航班号浮字
 - **可选 TCAS 注入**（默认关）：把 AI 飞机变成交通仪表认得的目标，只写 mode C / GND，不会给你下发避让指令
+- **雷达窗口**（默认不弹，菜单开）：以本机为中心、35 NM 方框，每 5 NM 一圈共 7 圈，跑道画成线段，
+  每个目标一个点 + 18 px 航向线 + 呼号/高度/航线，最多 20 个标签；**滚轮或按钮可缩放到 4–160 NM**，圈距自适应
 - **独立航班池编辑器**（Tkinter，双击 `启动编辑器.bat`）：不进游戏就能摆飞机、拖时间轴预览、随机填充、扫 CSL 索引
 - **可调**：`config.toml` 里档位、半径、打分权重、刷新间隔、地面配额全可改；菜单里一键「重新载入配置」
+- **默认不启动**：`[general] start_enabled = false`，进游戏先什么都不装，点菜单「总开关：恢复全部效果」才动
+  （多人连飞时最省心：不会和联机交通抢机位/TCAS）
 
 运行环境：**X-Plane 12 + XPPython3**，X-CSL 模型需自己装（插件只读取，不修改、不下载）。
 
-当前状态：v1.0.1（含机坪推出/滑出、地面优先的随机填充），已装进本机 X-Plane 12，并用实际 IVAO_CSL 包跑通了端到端预检。
+当前状态：v1.1.0（含起讫机场/航线、机坪推出滑出、地面优先的随机填充；默认航班池已整体重生成，每条自带起讫），已装进本机 X-Plane 12，并用实际 IVAO_CSL 包跑通了端到端预检。
 各版本改了什么见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## Introduction (English)
@@ -45,23 +52,32 @@ and places them using the **X-CSL** models you already have installed — on app
 gate, or overflying at altitude. No network access, no ADS-B, no model downloads: your existing CSL library
 is the whole asset base.
 
-- **14 hub flight pools + 1 global fallback pool**, 634 sample flights; the pool switches automatically with your airport
+- **14 hub flight pools + 1 global fallback pool**, 596 sample flights; the pool switches automatically with your airport
 - **Four traffic levels**: 5 / 15 / 25 / 35 aircraft, always at least 5, nothing beyond 20 nm is selected
 - **Aircraft types matched to real liveries**: 5303 liveries, 91 types and 1375 airlines measured on the
-  IVAO_CSL package, and all 634 pool flights resolve to their own airline's livery
+  IVAO_CSL package, and all 596 pool flights resolve to their own airline's livery
 - **Real parking stands**: 3843 stands for 14 airports extracted from `apt.dat`, nearest-first, with a few
   aircraft deliberately parked 250–1000 m away so the apron keeps some depth
 - **Ground motion**: straight-back pushback (nose heading unchanged), then a turn while following the taxi centerline
-- **Departure/arrival timetable**: movements, aircraft type, runway chosen from live wind (parallel runways
-  split between arrivals and departures), paged, CSV export
+- **Departure/arrival timetable**: movements, aircraft type, route (origin–destination), runway chosen from live wind
+  (parallel runways split between arrivals and departures), paged, CSV export
+- **Every aircraft knows where it comes from and goes**: give a pool entry an origin/destination pair
+  (`dep_icao` / `arr_icao`) and arrivals appear on their origin's side of the field heading in, departures point at
+  their destination. Existing pools need no rebuild — a pair is derived deterministically from the callsign
+  (same callsign, same pair forever) purely for the bearing, without touching the files
 - **Two label layers**: callsign + altitude on the default map (XPLMMap layer — no multiplayer slots, no TCAS
   side effects) and callsign tags in the 3D cockpit view
 - **Optional TCAS injection** (off by default): feeds the AI aircraft to your traffic instruments as mode C / GND
   targets only — it will never command a resolution advisory
+- **Radar window** (off by default, opened from the menu): own ship centred, 35 NM canvas with a ring every 5 NM
+  (7 rings), runways drawn as segments, and each target as a dot + 18 px heading line + callsign/altitude/route
+  (up to 20 labels); **zoom 4–160 NM via wheel or buttons**, ring spacing adapts
 - **Standalone flight-pool editor** (Tkinter, `启动编辑器.bat`): place aircraft, scrub the clock for a preview,
   random-fill a pool, scan your CSL index — all without starting X-Plane
 - **Tunable**: levels, radii, scoring weights, refresh interval and ground quotas all live in `config.toml`,
   reloadable from the in-sim menu
+- **Disabled by default**: `[general] start_enabled = false` — nothing loads until you click
+  「总开关：恢复全部效果」 in the menu (the least painful choice when you fly online)
 
 Requirements: **X-Plane 12 + XPPython3**. The X-CSL models are yours to install — this plugin only reads them.
 
@@ -70,7 +86,7 @@ Requirements: **X-Plane 12 + XPPython3**. The X-CSL models are yours to install 
 ## 1. 能力边界（先说清楚，避免期待错位）
 
 做：
-- 按玩家所在机场自动切池（14 个大陆枢纽池 + 1 个全局保底池，共 634 条示例航班）
+- 按玩家所在机场自动切池（14 个大陆枢纽池 + 1 个全局保底池，共 596 条示例航班（588 条带起讫 + 8 条保底））
 - 四档流量：低 5 / 中 15 / 高 25 / 极高 35，任何档位保底不少于 5 架
 - 排序偏好：国内航司 > 离你更近 > 进近/离场优先 > 本地有 CSL 模型
 - X-CSL 自动扫描 + 机型/航司读取 + `manual_map.json` 人工兜底
@@ -79,17 +95,22 @@ Requirements: **X-Plane 12 + XPPython3**. The X-CSL models are yours to install 
 - **进离港时刻表**（面板「时刻表」页）：当日到场/离场班次、机型、**使用跑道**（按实时风选逆风端，
   平行跑道分用到场/离场）、状态；可翻页，可导出 CSV
 - **地面滑行**：倒车推出 → 贴滑行中心线边走边转滑出（ZUTF 无滑行道数据时静止）
+- **天上的背景航班在飞**：每帧沿机头方向推进（不是半秒一跳），离机场 40 NM 回收、
+  过 3 分钟按池重新出现；**停机位上的飞机一律钉死不动**（`[motion] enable` 只认空中的）
+- **真的起降**：进近沿五边 3° 下滑接地、减速滑跑、脱离、滑到机位停稳；离场推出 → 滑到跑道口 → 对正 →
+  145 kt 抬轮 → 爬升，**离开机场 40 NM 销毁**（详见「真正的起降循环」一节）
 
 已验证的事实（不是估计）：
 - 扫你本机的 IVAO_CSL 包：**5303 条涂装、91 个机型、1375 家航司、0 个缺失文件、1.3 秒**
-- 池里 634 条航班 **全部精确命中**本航司涂装（0 条降级、0 条缺失）
+- 池里 596 条航班 **全部精确命中**本航司涂装（0 条降级、0 条缺失）
 - 一机多部件（机身 + 涂装层）能正确拆开叠加，11 架飞机 = 22 个实例，位置完全重合
 - 14 个机场 **41 条跑道**从 apt.dat 实测抽出（双流 02R/20L、02L/20R 各 3602 m）
 
 不做（第一版刻意砍掉，保持小而稳）：
 - 不联网取航班、不读 ADS-B、不解析 WorldTraffic 数据
-- 不做复飞 / 等待 / 完整 ATC 状态机（滑行与推出**已经实现**：倒车推出 → 贴滑行中心线滑出）
+- 不做复飞 / 等待 / 完整 ATC 状态机（滑行、推出、进近落地、起飞爬升**已经实现**）
 - 不下载 CSL 模型，模型要你自己装好
+- 不做真实 SID/STAR 与航路寻路（进近只按跑道延长线的 3° 剖面飞，不读导航库）
 - 不接管 ATC（时刻表里的跑道只是"当时应该用哪条"，不会真的指挥飞机）
 
 ---
@@ -102,7 +123,7 @@ XPlane12-AITraffic/
 ├── README.md
 ├── CHANGELOG.md             ← 各版本改了什么（v1.0.1 起）
 ├── LICENSE
-├── 安装说明.txt             ← 和 docs\安装说明.txt 是同一份（改一处记得改另一处）
+├── 安装说明.txt             ← 和 docs\安装说明.txt 同一内容（有意放两份：怕人不翻子目录）
 ├── docs/                    ← 使用说明（中英文各一份，给自己/给别人看）
 │   ├── 使用说明_中文.md
 │   ├── User-Guide_EN.md
@@ -113,18 +134,26 @@ XPlane12-AITraffic/
 ├── plugin/                  ← 交付源；已同步到 X-Plane 的 PythonPlugins
 │   ├── PI_MyCslTraffic.py   ← 插件入口（XPPython3 认 PI_ 前缀，只扫顶层）
 │   ├── config.toml          ← 全部可调参数
-│   ├── mytraffic/           ← 核心库（配置/机场/池/CSL/XPLM 封装/调度/面板/地图图层）
+│   ├── mytraffic/           ← 核心库（配置/机场/池/CSL/XPLM 封装/调度/面板/地图图层/雷达/起降几何）
+│   │   └── circuit.py       ← 起降几何：3° 下滑剖面、五边、滑跑、脱离、40 NM 边界（纯函数）
 │   ├── flight_pools/        ← 机场航班池 + fallback_pool.json
 │   ├── rules/manual_map.json← CSL 人工兜底映射
 │   └── data/airport_list.json
 ├── editor/editor.py         ← 编辑器
-└── tools/
+└── tools/                   ← 24 个脚本：check_*.py 逐项自检，extract_*.py 从 apt.dat 抠数据
     ├── seed_pools.py        ← 批量生成/重建航班池（按真实涂装矩阵配机型）
     ├── selftest.py          ← 离线自检（配置/池/CSL/限流/定位/排序/降级）
     ├── ui_smoke.py          ← 编辑器界面冒烟测试
     ├── check_real_csl.py    ← 扫真实 CSL 包，报告机型/航司/多部件/匹配抽查
     ├── check_pool_match.py  ← 逐条核对池里航班能否拿到本航司涂装
-    └── precheck_install.py  ← 不开游戏验证已安装插件（虚拟 xp，端到端）
+    ├── check_fill.py        ← 随机填充/地面优先/进近配额自检（39 项）
+    ├── respace_approach.py  ← 把池里同跑道的进近机就地重排成 3 NM 一间（不重生成池）
+    ├── check_circuit.py     ← 起降循环自检（进近 3° 剖面对地、接地、滑跑脱离、滑入机位、40 NM 销毁）
+    ├── precheck_install.py  ← 不开游戏验证已安装插件（虚拟 xp，端到端）
+    └── …                    ← check_levels / check_gate_near / check_gate_far / check_schedule /
+                               check_panel_sched / check_tcas / check_hud / check_radar / check_taxi_path /
+                               check_routes / check_alts / check_gate_groups / check_obj_pivot / extract_gates /
+                               extract_runways / extract_taxiways
 ```
 
 ---
@@ -156,21 +185,34 @@ CSL 用的是现有包，**没有移动它**：
 > 同步请用 `robocopy 源 目标 /MIR`。`Copy-Item -Recurse` 在目标已存在时会嵌套成
 > `mytraffic\mytraffic`，结果是装成旧代码——这个坑已经踩过一次。
 
+> **升级时最容易漏第 2 步。** `PI_MyCslTraffic.py` 在 `PythonPlugins\` 顶层和
+> `MyCslTraffic\` 里各有一份；只换了里面那份，XPPython3 加载的还是顶层那份旧入口，
+> 于是 `mytraffic` 包是新代码、每帧回调是老代码——天上除了一架走起降循环的，其余全钉住不动。
+> `precheck_install` 会核对这两份是否一致，报"入口是旧版"就照它说的覆盖。
+
 ---
 
 ## 4. 进游戏怎么用
+
+> **默认是关着的。** `[general] start_enabled = false`，加载后不装飞机、不弹面板、不注册绘制回调。
+> 要用就点菜单 **「总开关：恢复全部效果」**，下一秒飞机就到机坪（不重载模型）。想回到加载即启动就把
+> 这项改成 `true`。
+>
+> **多人连飞（VATSIM / IVAO / Swift 等）时务必关掉本插件**：它占 AI 机位、TCAS 那部分还会去抢
+> AI 飞机控制权，和联机交通叠加会互相打架。默认关闭就是为了防止你忘了关——连飞前确认它是「关闭」状态。
 
 菜单 `MyCslTraffic`：
 
 | 菜单项 | 作用 |
 |---|---|
-| **总开关：关闭全部效果 / 恢复全部效果** | 两项（幂等）：飞机清空 + 面板/状态行/地图标签/浮字全关 + 注销绘制回调；再点即刻恢复（不重载模型） |
+| 总开关：关闭全部效果 / 恢复全部效果 | 两项（幂等）：飞机清空 + 面板/状态行/地图标签/浮字全关 + 注销绘制回调；再点即刻恢复（不重载模型）。**加载后默认就是关闭状态**，要用先点「恢复全部效果」 |
 | 低流量 (5 架) / 中流量 / 高流量 / 极高 | 立即切档，下一轮刷新生效 |
 | 重新载入配置 / CSL 索引 | 改完 `config.toml`、池 JSON、装了新 CSL 后点这个，不用重启游戏 |
 | 显示/隐藏屏幕状态行 | 屏幕左下角一行状态：档位、机场、显示几架、其中几架在地面、缺模型几条 |
 | 显示/隐藏地图航班标签 | 默认地图（M 键）上的航班号标签，见下 |
 | 显示/隐藏座舱浮字 | 3D 视野里飞机旁边的航班号浮字，见下 |
 | TCAS：把 AI 飞机喂进交通仪表（开/关） | 把这群 AI 飞机变成 X-Plane 的 TCAS 交通目标（G1000 / 地图 / 交通仪表可见），见下 |
+| 雷达窗口：显示/隐藏（本机为中心，35 NM 同心圆） | 独立可拖动窗口，本机为中心、35 NM 方框、5 NM 一圈，跑道线段 + 目标点/航向线/航班信息，见下 |
 | 面板：打开进离港时刻表 | 面板切到「时刻表」页：当日班次、机型、使用跑道、状态 |
 | 导出当前机场时刻表 CSV | 存到 `PythonPlugins\MyCslTraffic\logs\时刻表_<ICAO>_<日期>.csv`，Excel 直接开 |
 | 把当前状态写进日志 | 排查问题时用，明细会落到 `logs/mytraffic.log` |
@@ -191,6 +233,11 @@ AI medium @ ZUUU (0.0 nm) | shown 15/15, ground 6, nearest 0.0 nm | farthest 9.6
 > 23 点一过全被时段过滤，日志只剩 `ground 1`——这就是用户说的"地面只有一架飞机"。
 > 现在两头都补了：`gate_ignore_hours = true`（默认）让停机位航班不按时段消失，
 > 编辑器的随机填充也改成**地面优先**（见下节）。
+
+进近那边有个对应的配额 `[traffic.approach_quota]`（下限 3/4/5/6）：五边按 3 NM 一架铺到 20 NM，
+进近机容易被近处的地面/过境机挤出名额；只剩一两架时前机一落地、后机一复飞，
+跑道就空着等人（日志里是 `[CYCLE] 可以进场的都在复飞`）。`pool.py` 用没入选的离场/过境航班顶上，
+不动地面配额。
 
 **这些机位是按你当前位置就近挑的**（`traffic._bind_nearby_gates`，`[traffic] gate_nearby`）：
 你站在哪片停机坪，飞机就停在最近的几个空机位上。双流实测最近 70 m；首都 159 m、浦东 245 m
@@ -260,6 +307,87 @@ X 东 / Y 上 / Z 南；heading 真北顺时针；屏幕原点在**左下角**�
 `_tick`）；同一目标只用一种坐标（`relative_bearing/distance/altitude` 相对量，配合 `true_psi`）；
 `modeS_id` 每帧保持稳定（`crc32(航班号)` 低 24 位）。自检见 `tools/check_tcas.py`（10 组断言）
 与 `tools/precheck_install.py` 的 `[8.8]` 段。
+
+### 雷达窗口（`mytraffic/radar.py`）
+
+菜单 `雷达窗口：显示/隐藏（本机为中心，35 NM 同心圆）`，**默认不弹**（`[radar] enable = false`），点了即时生效。
+
+```
+┌─ Traffic Radar ─────────────────────────┐
+│ ZUUU | medium | 17:30 | 15 tgt | 35 NM  │
+│            ┌─ 35 NM 方框，北在上 ─┐      │
+│      N     │  ·  ·  ▬▬ 跑道线段   │      │
+│      ┆     │   CCA4105 →          │      │
+│   W ─┼─ E  │   DEP 12000           │      │
+│      ┆     │   ZUUU-ZBAA           │      │
+│      S     │   5/10/…/35 七圈       │      │
+│            └──────────────────────┘      │
+│ own ship centred · wheel / - + = zoom     │
+└─────────────────────────────────────────┘
+```
+
+- **圆心是本机**（`sim/flightmodel/position/latitude/longitude`），正北朝上，跟着你移动；
+  读不到坐标就只写一行 `no own ship position`，不猜圆心。
+- 半径 35 NM 铺满半个画布（等距圆柱近似、按纬度取 cos 修正精度），**每 5 NM 一圈共 7 圈**（外圈加粗），
+  每圈标半径，配十字准线 + 每 10° 刻度（0/90/180/270 标 N/E/S/W）。
+- **可缩放**：鼠标悬停在窗口上滚轮放大/缩小（一格 1.35 倍），表头下方另有 `-` `+` `reset 35 NM` 三个按钮
+  （滚轮事件万一没传到 ImGui，按钮照样能缩）。范围夹在 **4–160 NM**；圈距自适应（35 NM→5、12 NM→2、
+  120 NM→20），任何半径都保持 5–9 圈；底部说明实时写 `ring / span`。`reset` 回到 `[radar] radius_nm`。
+- **跑道是线段**：端点来自 `data/runways.json`（apt.dat 端点经纬度），中点标跑道号；默认窗口下
+  画布半径约 208 px，3.6 km 跑道只有 11–12 px（跑道只占 130 km 直径的 2.8%，想看清就调小 `radius_nm`）。
+- **目标**：2.5 px 点 + 18 px 航向线 + 最多三行字（`呼号` / `GND 机型` 或 `APP 3500` / `航线`），
+  按状态配色（地面黄 / 进近青 / 离场绿 / 飞越灰），最多 20 个标签，用 52×13 px 占位格防重叠。
+- 画面全部走 `ig.get_window_draw_list()` 自绘（不占 ImGui 布局），几何函数（`project`/`m_per_px`/`to_screen`/
+  `ring_list`/`runway_segments`/`blip_lines`/`in_range`）与 X-Plane 无关，`tools/check_radar.py` 离线断言，
+  包含"用假 imgui 记账跑一整帧"（7 圈、2 条跑道段、2 个目标、2 条航向线、42 NM 外那架没画）。
+- 缺 `imgui` / `xp_imgui` 时菜单会把开关退回 `false` 并只记一行日志，不每帧白试。
+
+### 真正的起降循环（`mytraffic/circuit.py` + `traffic.py`）
+
+进近的飞机会真的落下来，离场的飞机会真的抬轮飞走，**离开机场 40 NM 就销毁消失**。
+不需要导航数据库：跑道端点、滑行道节点都来自 `apt.dat` 生成的 `data/*.json`，进近剖面是纯几何的
+3° 下滑（`GLIDE_FT_PER_NM = 318.3`），跑道按实时风向取逆风端，与时刻表 `schedule.pick_runways` 同一套规则。
+
+| 阶段 | 干什么 | 说明 |
+|---|---|---|
+| 交接 | **沿用这架当时的位置**：横向与机头对正五边、高度取 3° 剖面 | 池里的进近点本来就长在五边延长线上（3 NM 一架），所以这一步几乎是空操作：不瞬移、也不会压到别人身上 |
+| `final_cr` | 沿中心线 3° 下滑，追中心线前方 0.7–4 NM 的点 | 纯追踪，不做位置吸附；横向超 2 NM 退回 `final_in` 重进（正常不会触发）；按 ≤2600 ft/min 追 3° 剖面 |
+| `rollout` | 接地后沿中线 2.4 kt/s 减速 | 接地速度 138 kt，最后几十英尺按 900 ft/min 拉平；减到 28 kt 或距跑道尽头 60 m 脱离 |
+| `vacate` | 斜切到前方最近滑行道口 | **一脱离跑道就把跑道锁放开**，下一架可以马上用 |
+| `taxi_in` → `connect` → `park` | 沿滑行道滑到派给它的机位、停稳 | 落地机最多留 4 架（`_trim_parked`），多的按停稳先后移走 |
+| `push` → `taxi` → `lineup` → `takeoff` → `climb` | 推出、滑到跑道口、等待线、对正、滑跑抬轮、爬升 | 145 kt 且跑够 700 m 抬轮；到 40 NM 销毁并拉黑 900 s |
+
+- 一架飞机在跑道上（对正/滑跑/起飞/接地滑跑）时**只有跑道这一段互斥**，地面滑行不占锁，
+  所以"一架落地脱离、另一架同时在滑行"是正常的，不会互相堵死。
+- 起降循环里的飞机**只有一个写者**（每帧的 `tick_ground`）：0.5 秒那轮刷新对它们一律不碰。
+  以前留了"超过 1 秒没被每帧循环碰到就我来写"的兜底，帧一卡超过 1 秒它就把飞机按池里的
+  出生高度写回去，下一帧又被状态机拉下来——这才是"同一架飞机反复上下跳"的真正原因。
+  帧真的卡住时，飞机停在原处，绝不上跳；`tools/check_singlewriter.py` 用 1.5 秒帧空档钉住这点。
+- 进近高度**只降不升**、下降率有上限（五边 ≤2600 ft/min、落地拉平 900 ft/min），
+  所以不会出现"一架飞机忽高忽低上下跳"。五边这一段连"往回爬"都不允许（以前允许 400 ft/min 修正，
+  而目标高度按"当前距跑道头距离"算，航向一修距离就抖、目标跟着抖，就成了反复上下）。
+- **五边上一架接一架，间隔 3 NM**：池里按 5 / 8 / 11 / 14 … NM 铺开，3 NM 在 3° 剖面上
+  正好差 955 ft，看着就是高低错落的一队，而不是三四架贴着同一高度。运行时两条兜底：
+  间距缩到 3 NM 以内后机压速到前机速度，缩到 2 NM 以内停止下降、平飞跟队；
+  复飞门限也从 2.5 NM 收到 1.0 NM（留出前机滑跑脱离的时间，不然落地一架、后面排着队复飞）。
+- **为什么要沿用当前位置、而不是摆到固定的五边入口**：池里的进近点按五边延长线铺好了，
+  硬塞到 8 NM 会正好压在那架身上（两架重叠），对已经在飞的飞机更等于倒着瞬移。
+  以前那种"机场中心 + 随机方位 + 随机高度"的池子才需要补位：真机实测那架 `JYH0264`
+  出生 6.0 NM / 6825 ft、横向偏 5.75 NM、航向 307°，只能先 2500 ft/min 俯冲，再横着掠过
+  机场飞到 11 NM 外补位，六七分钟也落不下。`check_circuit.py` 用**真机上那架的真实几何**
+  （127°/6.8 NM/6825 ft/横向 5.8 NM）钉住：只降不升、**不许沿五边瞬移**（±0.2 NM）、4 分钟内接地。
+- 起落架/襟翼/灯光按**离地高度**给：`alt_ft − 本场标高`。以前判"贴地"用的是池里不存在的
+  `alt_agl_ft`（缺省 0），结果巡航中的飞机全都放下了起落架、还带襟翼；现在 3000 ft 离地以上收干净，
+  机位/滑行/进近照旧放轮开灯（`tools/check_anim.py`）。
+- 三个速度都在 `[traffic.taxi]` 里：`depart_taxi_mps = 6.5`（去起飞约 13 节）、
+  `arrive_taxi_mps = 7.0`（落地滑进机位约 14 节），原来的 `taxi_mps = 2.5` 只作保底。
+  不设这两个值的话，四公里的滑行道要滑二十多分钟，一趟落地半天等不到"停稳"。
+- 落地飞机派机位会避开**已经被别的落地飞机占下**的廊桥（30 m 内不算空位），
+  不会出现三架一起停同一个门。
+- 全部阶段每帧推进一次，进游戏日志里是 `[CYCLE]` 开头；
+  `tools/check_circuit.py` 离线跑完整进近与离场，断言阶段齐全、五边最后 1.5 NM 横向 <30 m、
+  接地距入口 80–420 m、滑跑不冲尽头、离场 40 NM 销毁等。
+- 关掉：`[circuit] enable = false`；或把 `[traffic.taxi] enable = false`（两者共用一套状态机，一起停）。
 
 ### 游戏内交通面板（ImGui）
 
@@ -364,6 +492,8 @@ update_interval_sec = 0.5 # 刷新间隔
 max_instances_hard = 35   # 硬上限
 airport_detect_nm = 15    # 距机场多近算"在这个机场"
 only_when_near_airport = false
+gear_down_agl_ft = 3000.0 # 进近：离地低于这个高度放轮 + 襟翼 + 着陆灯（国内口径，英尺）
+gear_up_agl_ft = 250.0    # 起飞：抬轮后确认正爬升率就收轮，这里给离地门限（英尺）
 
 [traffic.levels]          # 四档上限，随便改
 low=5 / medium=15 / high=25 / ultra=35
@@ -395,8 +525,21 @@ manual_map = "rules/manual_map.json"
 fallback_obj = ""         # 可选：缺模型时统一替换成这个 obj
 
 [motion]
-enable = false            # true 时飞机按航向缓慢漂移（基础版默认关）
-max_drift_nm = 8.0
+enable = true             # 天上的背景航班真的在飞（每帧一小步）；关掉 = 整片天空静止
+max_drift_nm = 8.0        # 旧版"漂这么远就拉回原点"用的，现在改成飞出 despawn_nm 就回收重来
+
+[traffic.taxi]            # 地面滑行 + 起降循环共用
+enable = true
+count = 1                 # 同时几架"要去起飞"（起降共用一把跑道锁，1 最稳）
+taxi_mps = 2.5            # 保底滑行速度
+depart_taxi_mps = 6.5     # 去起飞约 13 节
+arrive_taxi_mps = 7.0     # 落地滑进机位约 14 节
+
+[circuit]                 # 真正的起降
+enable = true
+despawn_nm = 40.0         # 离机场多远销毁（离场）——就是"飞远了看不见"
+gap_s = 12.0              # 一架用完跑道后，隔几秒放下一个
+approach_speed_kt = 190   # 五边进近速度
 ```
 
 ---
@@ -496,6 +639,8 @@ LIVERY B738 CCA WL
 | 现象 | 处理 |
 |---|---|
 | 菜单没出现 | 确认 XPPython3 正常、`PI_MyCslTraffic.py` 在 `PythonPlugins\` **顶层**、看 `XPPython3.log` |
+| 天上只有一架飞机在动 | 顶层入口是旧的，按上面"升级最容易漏第 2 步"覆盖 `PI_MyCslTraffic.py`；日志里有 `[AIR]` 才算在飞 |
+| 同一架飞机在地面和进近高度之间反复闪（别的都正常） | v1.1.0 已修：0.5 秒刷新以前会把正在跑五边的那架每半秒标成"在地面"，标签/图例跟着翻。升级要把 `PI_MyCslTraffic.py` 覆盖到 `PythonPlugins\` **顶层**（`precheck_install` 会自检）。仍出现就把 `logs\mytraffic.log` 发我，看 `[TRK]`/`[AIR]` |
 | 一架飞机都不出现 | 看 `logs/mytraffic.log`：`[CSL] 目录 0 个` 说明 `search_dirs` 没解析出来；`条目 0` 说明路径不对 |
 | 出现了但都是别家涂装 | 池里机型该航司没有涂装，看第 7 节的表，或跑 `check_pool_match.py` |
 | 飞机埋在地里/飘在空中 | 检查池里 `alt_agl_ft`；绝对坐标模式下要写 `alt_ft`（海拔，不是离地） |
@@ -511,9 +656,15 @@ LIVERY B738 CCA WL
 python tools\selftest.py          :: 配置 / 池校验 / CSL 推断 / 四档限流 / 全天保底 / 相对定位 / 排序 / 缺模型降级
 python tools\ui_smoke.py          :: 编辑器界面构建 + 预览
 python tools\check_real_csl.py    :: 扫真实 CSL 包（5303 条，1.3 秒）
-python tools\check_pool_match.py  :: 634 条航班逐条核对涂装
+python tools\check_pool_match.py  :: 596 条航班逐条核对涂装
+python tools\check_circuit.py     :: 起降循环：3° 剖面 / 进场高度不许上下跳 / 接地 / 滑跑脱离 / 滑入机位 / 40 NM 销毁
+python tools\check_singlewriter.py :: 一架飞机只有一个写者：插 1.5 秒帧空档，全程不许出现高度上跳
+python tools\check_anim.py       :: 起落架/襟翼/灯光按离地高度给：巡航收轮、机位放轮、进近放轮开灯
 python tools\precheck_install.py  :: 已安装插件的端到端预检
 ```
+
+`precheck_install.py` / `check_real_csl.py` / `check_pool_match.py` / `extract_*.py` 默认指向
+`D:\steam\steamapps\common\X-Plane 12`；装法不同就 `set XP_ROOT="..."`，或把目录当第一个参数传进去。
 
 ---
 
@@ -586,9 +737,10 @@ gate_nearby = true      # 地面飞机就近选机位
 
 ## 11. 后续可扩展（工作模式）
 
-当前是"静态摆放"版，架子已经留好：
+当前是"背景航班在飞"版，架子已经留好：
 
-1. `config.toml` 的 `[motion] enable = true` → 飞机按航向缓慢漂移（已实现，默认关）
+1. `[motion] enable`（默认 `true`）→ 天上的背景航班沿机头方向每帧推进，飞出 `despawn_nm` 就回收，
+   过一会儿按池重新出现；停在机位上的飞机一律钉死不动
 2. 给池增加 `route` 航点数组 → 按时间插值飞完整进离场（下一步）
 3. 地面状态机：gate → 推出 → 滑行 → 起飞
 4. 星期过滤、延误模拟、简单 ATC 交互

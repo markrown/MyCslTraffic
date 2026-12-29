@@ -15,6 +15,9 @@
    按权重随机抽会出事——12 条里地面只抽到 3~4 架，再撞上 23 点后的时段，
    机坪上真的只剩一架（用户实测原话"地面只有一架飞机"）。
    停机位上的飞机是"停着"的，时段按全天算，不该半夜消失。
+5. **每条航班都配一对起讫机场**（dep_icao / arr_icao），离场从本场走、进近飞回本场。
+   没有起讫的话飞机方位是纯随机的，"北京飞成都的航班从正南方向进场"这种画面
+   一眼假。配对规则交给 pool.route_for，和游戏运行时补算的是同一套（见 _stamp_routes）。
 """
 from __future__ import annotations
 
@@ -240,7 +243,7 @@ def _clean_pairs(pairs):
 
 
 def random_flights(icao, existing_callsigns, n, states=None, pairs=None,
-                   seed=None, airport_row=None, prefer_airlines=None):
+                   seed=None, airport_row=None, prefer_airlines=None, table=None):
     """造 n 条航班（已 normalize 的 dict，可直接 append 进池）。
 
     icao / existing_callsigns：当前池的机场码与已占用的呼号（保证不撞号）。
@@ -249,6 +252,7 @@ def random_flights(icao, existing_callsigns, n, states=None, pairs=None,
     airport_row：(名称, 城市, lat, lon, 标高ft)，用来填默认经纬度/海拔。
     prefer_airlines：优先抽的航司（一般是"这个池里已有的 + 大陆主力"）。
         约 3/4 的航班从这里出，其余从全集随机——既像本地机场，又不至于只剩两三家。
+    table：机场表（ICAO → 元组），用来配起讫；不给就用 airports.AIRPORTS。
     """
     rnd = random.Random(seed if seed is not None else id(object()))
     pairs = _clean_pairs(pairs)
@@ -328,4 +332,29 @@ def random_flights(icao, existing_callsigns, n, states=None, pairs=None,
             "enabled": True,
             "note": "随机填充",
         })
+    _stamp_routes(out, icao, table)
     return out
+
+
+def _stamp_routes(flights, icao, table):
+    """给新造的航班写上起讫机场（dep_icao / arr_icao）。
+
+    走的是运行时那套同一个函数（pool.route_for），所以"编辑器里存下来的航线"
+    和"游戏里没填起讫时自己派生出来的航线"完全一致，不会出现保存前后方位不同。
+    派生规则本身是确定性的（按呼号 crc32），同一呼号永远是同一对机场。
+    """
+    try:
+        from mytraffic import airports as apmod
+        from mytraffic import pool as poolmod
+    except Exception:
+        return 0
+    tbl = table if table is not None else apmod.AIRPORTS
+    if not tbl or (icao or "") not in tbl:
+        return 0
+    n = 0
+    for f in flights:
+        dep, arr, _src = poolmod.route_for(f, icao, tbl, auto=True)
+        if dep and arr:
+            f["dep_icao"], f["arr_icao"] = dep, arr
+            n += 1
+    return n

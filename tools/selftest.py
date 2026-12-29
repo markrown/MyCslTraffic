@@ -209,6 +209,47 @@ def main():
         check(len(sel3) >= 5, "没有 CSL 时仍选出 %d 条（插件会因缺模型跳过创建）" % len(sel3))
         check(len(rep3["csl_missing"]) > 0, "报告里记录了缺模型航班 %d 条" % len(rep3["csl_missing"]))
 
+        # ------------------------------------------------------ 9 起讫机场
+        print("\n[9] 起讫机场（航线）")
+        leg = poolmod.normalize({"callsign": "CSC0123", "state": "approach",
+                                 "anchor": "airport", "bearing": 90.0,
+                                 "dist_nm": 9.0, "alt_agl_ft": 3000.0,
+                                 "heading": 270.0})
+        d1, a1, s1 = poolmod.route_for(leg, "ZUUU", table)
+        check(s1 == "auto", "老池条目（没填起讫）自动派生")
+        check(a1 == "ZUUU" and bool(d1), "进近：到达=本场、起飞=%s" % d1)
+        d2, a2, _ = poolmod.route_for(leg, "ZUUU", table)
+        check((d1, a1) == (d2, a2), "同一呼号永远派生出同一对机场")
+        dep_brg = ap.bearing_deg(lat, lon, table[d1][2], table[d1][3])
+        rp = poolmod.resolve_position(leg, "ZUUU", table)
+        tol = (poolmod.ROUTE_JITTER_DEG
+               + poolmod.ROUTE_SPREAD_MAX * poolmod.ROUTE_SPREAD_STEP + 0.01)
+        # 进近**不按起飞机场方位摆**：它必须压在五边延长线上（池里已经按跑道摆好），
+        # 否则就是"6 NM 处横着偏出五边五海里、高出剖面 3000 ft"那种只能俯冲绕圈的局面。
+        check(abs(((rp["bearing"] - 90.0) + 540.0) % 360.0 - 180.0) <= 0.01,
+              "进近方位保持池里的值、不被起飞机场拽走（%.1f°，起飞机场在 %.1f°）"
+              % (rp["bearing"], dep_brg))
+        check(abs(((rp["heading"] - (90.0 + 180.0)) + 540.0) % 360.0 - 180.0) <= 0.01,
+              "进近机头朝本场且保持不变（%.1f°）" % rp["heading"])
+        check(all(f.get("dep_icao") and f.get("arr_icao") for f in sel),
+              "选中航班全部带起讫（%d 架）" % len(sel))
+        bad_dir = 0
+        for f in sel:
+            st = f.get("state")
+            if st == "approach":
+                continue          # 进近只认跑道延长线，见上
+            if st == "departure":
+                other = table.get(f.get("arr_icao") or "")
+            else:
+                continue
+            if not other:
+                bad_dir += 1
+                continue
+            exp = ap.bearing_deg(lat, lon, other[2], other[3])
+            if abs(((f.get("bearing", 0.0) - exp) + 540.0) % 360.0 - 180.0) > tol:
+                bad_dir += 1
+        check(bad_dir == 0, "空中航班的方位都对着自己的起讫机场（不合规 %d 条）" % bad_dir)
+
     print("\n" + "=" * 72)
     if FAIL:
         print("自检失败 %d 项：" % len(FAIL))

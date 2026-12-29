@@ -1,7 +1,7 @@
 {
   "airport_icao": "*",
   "airport_name": "全局保底池（跟随当前机场）",
-  "updated": "示例数据，可自由修改",
+  "updated": "2026-12-29 重生成（含起讫），可自由修改",
   "flights": [
     {
       "callsign": "CCA0001",
@@ -21,7 +21,9 @@
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CCA/CA"
+      "note": "CCA/CA",
+      "dep_icao": "",
+      "arr_icao": ""
     },
     {
       "callsign": "CSN0002",
@@ -41,7 +43,9 @@
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CSN/CZ"
+      "note": "CSN/CZ",
+      "dep_icao": "",
+      "arr_icao": ""
     },
     {
       "callsign": "CES0003",
@@ -61,7 +65,9 @@
       "speed_kts": 160.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CES/MU"
+      "note": "CES/MU",
+      "dep_icao": "",
+      "arr_icao": ""
     },
     {
       "callsign": "CCA0004",
@@ -81,7 +87,9 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CCA/CA"
+      "note": "CCA/CA",
+      "dep_icao": "",
+      "arr_icao": ""
     },
     {
       "callsign": "CHH0005",
@@ -101,7 +109,9 @@
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CHH/HU"
+      "note": "CHH/HU",
+      "dep_icao": "",
+      "arr_icao": ""
     },
     {
       "callsign": "CSZ0006",
@@ -121,7 +131,9 @@
       "speed_kts": 160.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CSZ/ZH"
+      "note": "CSZ/ZH",
+      "dep_icao": "",
+      "arr_icao": ""
     },
     {
       "callsign": "CSN0007",
@@ -141,7 +153,9 @@
       "speed_kts": 430.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CSN/CZ"
+      "note": "CSN/CZ",
+      "dep_icao": "",
+      "arr_icao": ""
     },
     {
       "callsign": "CCA0008",
@@ -161,7 +175,9 @@
       "speed_kts": 430.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CCA/CA"
+      "note": "CCA/CA",
+      "dep_icao": "",
+      "arr_icao": ""
     }
   ]
 }

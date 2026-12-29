@@ -1,7 +1,7 @@
 {
   "airport_icao": "ZUTF",
   "airport_name": "成都天府",
-  "updated": "示例数据，可自由修改",
+  "updated": "2026-12-29 重生成（含起讫），可自由修改",
   "flights": [
     {
       "callsign": "CCA4201",
@@ -11,17 +11,19 @@
       "active_hour_start": 0,
       "active_hour_end": 24,
       "anchor": "airport",
-      "bearing": 250.0,
-      "dist_nm": 9.5,
-      "alt_agl_ft": 3600.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 3600.0,
-      "heading": 70.0,
+      "bearing": 205.01430131448785,
+      "dist_nm": 12.67529986817952,
+      "alt_agl_ft": 3500.0,
+      "lat": 30.12064875140679,
+      "lon": 104.33779689303287,
+      "alt_ft": 3500.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CCA/CA"
+      "note": "CCA/CA",
+      "dep_icao": "ZPJH",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "CSC9101",
@@ -41,7 +43,9 @@
       "speed_kts": 160.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CSC/3U"
+      "note": "CSC/3U",
+      "dep_icao": "ZUTF",
+      "arr_icao": "ZUNC"
     },
     {
       "callsign": "DKH1201",
@@ -61,7 +65,9 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "DKH/HO"
+      "note": "DKH/HO",
+      "dep_icao": "ZLIC",
+      "arr_icao": "ZULZ"
     },
     {
       "callsign": "CES5410",
@@ -71,17 +77,19 @@
       "active_hour_start": 0,
       "active_hour_end": 24,
       "anchor": "airport",
-      "bearing": 40.0,
-      "dist_nm": 7.5,
-      "alt_agl_ft": 2800.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 2800.0,
-      "heading": 220.0,
+      "bearing": 203.8091912979298,
+      "dist_nm": 21.668547326958375,
+      "alt_agl_ft": 6400.0,
+      "lat": 29.98170768419039,
+      "lon": 104.27280112193705,
+      "alt_ft": 6400.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CES/MU"
+      "note": "CES/MU",
+      "dep_icao": "ZPLJ",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "CQH8801",
@@ -101,7 +109,9 @@
       "speed_kts": 430.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CQH/9C"
+      "note": "CQH/9C",
+      "dep_icao": "ZSWZ",
+      "arr_icao": "ZGHA"
     },
     {
       "callsign": "CCA4205",
@@ -121,7 +131,9 @@
       "speed_kts": 160.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CCA/CA"
+      "note": "CCA/CA",
+      "dep_icao": "ZUTF",
+      "arr_icao": "ZUCK"
     },
     {
       "callsign": "CSC9110",
@@ -141,7 +153,9 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CSC/3U"
+      "note": "CSC/3U",
+      "dep_icao": "ZUGY",
+      "arr_icao": "ZUJZ"
     },
     {
       "callsign": "DKH1210",
@@ -161,7 +175,9 @@
       "speed_kts": 430.0,
       "is_cn": true,
       "enabled": true,
-      "note": "DKH/HO"
+      "note": "DKH/HO",
+      "dep_icao": "ZUNC",
+      "arr_icao": "ZSNJ"
     },
     {
       "callsign": "CES5420",
@@ -171,17 +187,19 @@
       "active_hour_start": 16,
       "active_hour_end": 24,
       "anchor": "airport",
-      "bearing": 220.0,
-      "dist_nm": 14.0,
-      "alt_agl_ft": 6000.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 6000.0,
-      "heading": 40.0,
+      "bearing": 203.60278993441804,
+      "dist_nm": 24.66739105946115,
+      "alt_agl_ft": 7300.0,
+      "lat": 29.935386909631777,
+      "lon": 104.25117630018315,
+      "alt_ft": 7300.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CES/MU"
+      "note": "CES/MU",
+      "dep_icao": "ZPLJ",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "CDC8201",
@@ -201,7 +219,9 @@
       "speed_kts": 160.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CDC/GJ"
+      "note": "CDC/GJ",
+      "dep_icao": "ZUTF",
+      "arr_icao": "ZPJH"
     },
     {
       "callsign": "CCA4210",
@@ -211,25 +231,27 @@
       "active_hour_start": 6,
       "active_hour_end": 19,
       "anchor": "airport",
-      "bearing": 330.0,
-      "dist_nm": 11.0,
-      "alt_agl_ft": 4800.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 4800.0,
-      "heading": 150.0,
+      "bearing": 204.45893508873567,
+      "dist_nm": 15.672187651842956,
+      "alt_agl_ft": 4500.0,
+      "lat": 30.07433861500768,
+      "lon": 104.31611136324568,
+      "alt_ft": 4500.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CCA/CA"
+      "note": "CCA/CA",
+      "dep_icao": "ZPDL",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "CXA0257",
       "airline_icao": "CXA",
       "ac_type": "B789",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 66.25,
       "dist_nm": 1.147,
@@ -241,15 +263,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CXA/MF"
+      "note": "CXA/MF",
+      "dep_icao": "ZUJZ",
+      "arr_icao": "ZLLL"
     },
     {
       "callsign": "CQH0213",
       "airline_icao": "CQH",
       "ac_type": "A20N",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 56.03,
       "dist_nm": 1.03,
@@ -261,15 +285,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CQH/9C"
+      "note": "CQH/9C",
+      "dep_icao": "ZLLL",
+      "arr_icao": "ZUNC"
     },
     {
       "callsign": "CES0164",
       "airline_icao": "CES",
       "ac_type": "A332",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 352.99,
       "dist_nm": 1.457,
@@ -281,15 +307,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CES/MU"
+      "note": "CES/MU",
+      "dep_icao": "ZSPD",
+      "arr_icao": "ZUJZ"
     },
     {
       "callsign": "CDG0225",
       "airline_icao": "CDG",
       "ac_type": "CRJ2",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 1.69,
       "dist_nm": 1.218,
@@ -301,15 +329,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CDG/SC"
+      "note": "CDG/SC",
+      "dep_icao": "ZULZ",
+      "arr_icao": "ZLXN"
     },
     {
       "callsign": "CDC0392",
       "airline_icao": "CDC",
       "ac_type": "B733",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 72.45,
       "dist_nm": 0.5,
@@ -321,15 +351,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CDC/GJ"
+      "note": "CDC/GJ",
+      "dep_icao": "ZGNN",
+      "arr_icao": "ZSFZ"
     },
     {
       "callsign": "CES0193",
       "airline_icao": "CES",
       "ac_type": "B789",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 145.1,
       "dist_nm": 0.379,
@@ -341,15 +373,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CES/MU"
+      "note": "CES/MU",
+      "dep_icao": "ZULZ",
+      "arr_icao": "ZHYC"
     },
     {
       "callsign": "JYH0183",
       "airline_icao": "JYH",
       "ac_type": "B738",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 164.76,
       "dist_nm": 0.093,
@@ -361,15 +395,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "JYH/AQ"
+      "note": "JYH/AQ",
+      "dep_icao": "ZSNB",
+      "arr_icao": "ZSWZ"
     },
     {
       "callsign": "CXA0298",
       "airline_icao": "CXA",
       "ac_type": "B738",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 166.43,
       "dist_nm": 0.282,
@@ -381,15 +417,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CXA/MF"
+      "note": "CXA/MF",
+      "dep_icao": "ZSAM",
+      "arr_icao": "ZJSY"
     },
     {
       "callsign": "JYH0214",
       "airline_icao": "JYH",
       "ac_type": "B738",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 103.76,
       "dist_nm": 0.306,
@@ -401,15 +439,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "JYH/AQ"
+      "note": "JYH/AQ",
+      "dep_icao": "ZYTL",
+      "arr_icao": "ZGSD"
     },
     {
       "callsign": "UEA0188",
       "airline_icao": "UEA",
       "ac_type": "A319",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 60.51,
       "dist_nm": 0.32,
@@ -421,15 +461,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "UEA/EU"
+      "note": "UEA/EU",
+      "dep_icao": "ZBAA",
+      "arr_icao": "ZBHH"
     },
     {
       "callsign": "CQH0252",
       "airline_icao": "CQH",
       "ac_type": "A20N",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 44.1,
       "dist_nm": 0.486,
@@ -441,15 +483,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CQH/9C"
+      "note": "CQH/9C",
+      "dep_icao": "ZYCC",
+      "arr_icao": "ZULS"
     },
     {
       "callsign": "CCA0237",
       "airline_icao": "CCA",
       "ac_type": "B789",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 265.5,
       "dist_nm": 0.465,
@@ -461,15 +505,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CCA/CA"
+      "note": "CCA/CA",
+      "dep_icao": "ZUCK",
+      "arr_icao": "ZGHA"
     },
     {
       "callsign": "GCR0315",
       "airline_icao": "GCR",
       "ac_type": "A332",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 249.98,
       "dist_nm": 0.57,
@@ -481,15 +527,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "GCR/GS"
+      "note": "GCR/GS",
+      "dep_icao": "ZLXN",
+      "arr_icao": "ZUCK"
     },
     {
       "callsign": "CSZ0333",
       "airline_icao": "CSZ",
       "ac_type": "B739",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 223.95,
       "dist_nm": 0.191,
@@ -501,15 +549,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CSZ/ZH"
+      "note": "CSZ/ZH",
+      "dep_icao": "ZUCK",
+      "arr_icao": "ZULZ"
     },
     {
       "callsign": "CES0215",
       "airline_icao": "CES",
       "ac_type": "A319",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 296.14,
       "dist_nm": 0.185,
@@ -521,15 +571,17 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CES/MU"
+      "note": "CES/MU",
+      "dep_icao": "ZGSZ",
+      "arr_icao": "ZUJZ"
     },
     {
       "callsign": "CSN0145",
       "airline_icao": "CSN",
       "ac_type": "A321",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 348.78,
       "dist_nm": 0.421,
@@ -541,7 +593,9 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CSN/CZ"
+      "note": "CSN/CZ",
+      "dep_icao": "ZYTL",
+      "arr_icao": "ZWWW"
     },
     {
       "callsign": "JYH0255",
@@ -551,17 +605,19 @@
       "active_hour_start": 0,
       "active_hour_end": 24,
       "anchor": "airport",
-      "bearing": 135.0,
-      "dist_nm": 6.8,
-      "alt_agl_ft": 4300.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 4300.0,
-      "heading": 315.0,
+      "bearing": 203.11485316220697,
+      "dist_nm": 36.66465782290538,
+      "alt_agl_ft": 11100.0,
+      "lat": 29.75006864750156,
+      "lon": 104.16487772636458,
+      "alt_ft": 11100.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "JYH/AQ"
+      "note": "JYH/AQ",
+      "dep_icao": "ZPDL",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "CQH0275",
@@ -571,17 +627,19 @@
       "active_hour_start": 0,
       "active_hour_end": 24,
       "anchor": "airport",
-      "bearing": 26.0,
-      "dist_nm": 11.8,
-      "alt_agl_ft": 3900.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 3900.0,
-      "heading": 206.0,
+      "bearing": 203.44113468503448,
+      "dist_nm": 27.666485499448754,
+      "alt_agl_ft": 8300.0,
+      "lat": 29.889062608834543,
+      "lon": 104.22957160444321,
+      "alt_ft": 8300.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CQH/9C"
+      "note": "CQH/9C",
+      "dep_icao": "ZPPP",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "CSC0373",
@@ -591,17 +649,19 @@
       "active_hour_start": 0,
       "active_hour_end": 24,
       "anchor": "airport",
-      "bearing": 29.0,
-      "dist_nm": 9.3,
-      "alt_agl_ft": 2400.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 2400.0,
-      "heading": 209.0,
+      "bearing": 203.31109941427508,
+      "dist_nm": 30.66575708984219,
+      "alt_agl_ft": 9200.0,
+      "lat": 29.842734791661094,
+      "lon": 104.20798697995303,
+      "alt_ft": 9200.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CSC/3U"
+      "note": "CSC/3U",
+      "dep_icao": "ZPDL",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "CES0232",
@@ -611,17 +671,19 @@
       "active_hour_start": 0,
       "active_hour_end": 24,
       "anchor": "airport",
-      "bearing": 39.0,
-      "dist_nm": 9.8,
-      "alt_agl_ft": 3100.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 3100.0,
-      "heading": 219.0,
+      "bearing": 204.0818936139552,
+      "dist_nm": 18.67007511050837,
+      "alt_agl_ft": 5400.0,
+      "lat": 30.028024922621103,
+      "lon": 104.29444612460941,
+      "alt_ft": 5400.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CES/MU"
+      "note": "CES/MU",
+      "dep_icao": "ZPDL",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "CCA0270",
@@ -631,17 +693,19 @@
       "active_hour_start": 0,
       "active_hour_end": 24,
       "anchor": "airport",
-      "bearing": 321.0,
-      "dist_nm": 10.9,
-      "alt_agl_ft": 4900.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 4900.0,
-      "heading": 141.0,
+      "bearing": 205.91344388731648,
+      "dist_nm": 9.68034025709204,
+      "alt_agl_ft": 2500.0,
+      "lat": 30.166955321847983,
+      "lon": 104.35950276929987,
+      "alt_ft": 2500.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CCA/CA"
+      "note": "CCA/CA",
+      "dep_icao": "ZPJH",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "CCA0286",
@@ -661,7 +725,9 @@
       "speed_kts": 430.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CCA/CA"
+      "note": "CCA/CA",
+      "dep_icao": "ZULZ",
+      "arr_icao": "ZUGY"
     },
     {
       "callsign": "CHH0166",
@@ -681,7 +747,9 @@
       "speed_kts": 160.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CHH/HU"
+      "note": "CHH/HU",
+      "dep_icao": "ZUTF",
+      "arr_icao": "ZULS"
     },
     {
       "callsign": "CBJ0179",
@@ -691,17 +759,19 @@
       "active_hour_start": 0,
       "active_hour_end": 24,
       "anchor": "airport",
-      "bearing": 323.0,
-      "dist_nm": 11.5,
-      "alt_agl_ft": 3300.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 3300.0,
-      "heading": 143.0,
+      "bearing": 207.61722075558265,
+      "dist_nm": 6.689898955070619,
+      "alt_agl_ft": 1600.0,
+      "lat": 30.21325831633351,
+      "lon": 104.38122904751788,
+      "alt_ft": 1600.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CBJ/NS"
+      "note": "CBJ/NS",
+      "dep_icao": "ZPDL",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "LKE0288",
@@ -721,15 +791,17 @@
       "speed_kts": 430.0,
       "is_cn": true,
       "enabled": true,
-      "note": "LKE/8L"
+      "note": "LKE/8L",
+      "dep_icao": "ZUJZ",
+      "arr_icao": "ZBYN"
     },
     {
       "callsign": "CES0258",
       "airline_icao": "CES",
       "ac_type": "A333",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 48.89,
       "dist_nm": 1.253,
@@ -741,7 +813,9 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CES/MU"
+      "note": "CES/MU",
+      "dep_icao": "ZSWZ",
+      "arr_icao": "ZGGG"
     },
     {
       "callsign": "CSZ0356",
@@ -751,25 +825,27 @@
       "active_hour_start": 0,
       "active_hour_end": 24,
       "anchor": "airport",
-      "bearing": 130.0,
-      "dist_nm": 6.9,
-      "alt_agl_ft": 2300.0,
-      "lat": 0.0,
-      "lon": 0.0,
-      "alt_ft": 2300.0,
-      "heading": 310.0,
+      "bearing": 203.20423413475658,
+      "dist_nm": 33.66515848301373,
+      "alt_agl_ft": 10200.0,
+      "lat": 29.7964034679471,
+      "lon": 104.18642237208837,
+      "alt_ft": 10200.0,
+      "heading": 22.1,
       "speed_kts": 180.0,
       "is_cn": true,
       "enabled": true,
-      "note": "CSZ/ZH"
+      "note": "CSZ/ZH",
+      "dep_icao": "ZPPP",
+      "arr_icao": "ZUTF"
     },
     {
       "callsign": "JYH0277",
       "airline_icao": "JYH",
       "ac_type": "B738",
       "state": "gate",
-      "active_hour_start": 6,
-      "active_hour_end": 23,
+      "active_hour_start": 0,
+      "active_hour_end": 24,
       "anchor": "airport",
       "bearing": 42.33,
       "dist_nm": 1.184,
@@ -781,7 +857,9 @@
       "speed_kts": 0.0,
       "is_cn": true,
       "enabled": true,
-      "note": "JYH/AQ"
+      "note": "JYH/AQ",
+      "dep_icao": "ZSYT",
+      "arr_icao": "ZHYC"
     },
     {
       "callsign": "GCR0336",
@@ -801,7 +879,9 @@
       "speed_kts": 160.0,
       "is_cn": true,
       "enabled": true,
-      "note": "GCR/GS"
+      "note": "GCR/GS",
+      "dep_icao": "ZUTF",
+      "arr_icao": "ZPDL"
     },
     {
       "callsign": "GCR0375",
@@ -821,7 +901,9 @@
       "speed_kts": 430.0,
       "is_cn": true,
       "enabled": true,
-      "note": "GCR/GS"
+      "note": "GCR/GS",
+      "dep_icao": "ZUNC",
+      "arr_icao": "ZGSD"
     },
     {
       "callsign": "LKE0302",
@@ -841,7 +923,9 @@
       "speed_kts": 160.0,
       "is_cn": true,
       "enabled": true,
-      "note": "LKE/8L"
+      "note": "LKE/8L",
+      "dep_icao": "ZUTF",
+      "arr_icao": "ZSHC"
     }
   ]
 }
