@@ -460,8 +460,11 @@ def validate(flight, expect_airport=None):
     lat, lon = flight.get("lat", 0.0), flight.get("lon", 0.0)
     if flight.get("anchor") == "airport":
         d = flight.get("dist_nm", 0.0)
-        if d < 0 or d > 45:
-            issues.append("相对机场距离建议 0~45 nm，当前 %.1f" % d)
+        # 进近排队的上限放宽到 65 nm：五边按 5 NM 一架铺开，12 架就要铺到 60 NM
+        # （最外圈那几架超出 [range] hard_cut_nm 20 nm，只是池里的备选，不会被选中）。
+        far = 65.0 if str(flight.get("state") or "").lower() == "approach" else 45.0
+        if d < 0 or d > far:
+            issues.append("相对机场距离建议 0~%.0f nm，当前 %.1f" % (far, d))
         if flight.get("alt_agl_ft") is None:
             issues.append("相对机场定位建议填 alt_agl_ft（离地高度），否则飞机高度可能压进地形")
     else:
@@ -560,9 +563,9 @@ def _enforce_gate_quota(selected, scored, quota, limit):
 def _enforce_approach_quota(selected, scored, quota, limit):
     """保证进近航班不少于 quota 架——它们是起降循环的候选池。
 
-    为什么需要：打分偏向"离你近"，五边改成 3 NM 一架之后进近机铺到 5~20 NM，
-    很容易被近处的地面/过境机挤出名额。只剩一两架时，前面那架落地、后面那架
-    刚好复飞，跑道就没人可放（真机日志里是"[CYCLE] 可以进场的都在复飞"，
+    为什么需要：打分偏向"离你近"，五边改成 5 NM 一架之后进近机铺到 5~20 NM（20 NM
+    硬裁剪内最多 4 架），很容易被近处的地面/过境机挤出名额。只剩一两架时，前面那架
+    落地、后面那架刚好复飞，跑道就没人可放（真机日志里是"[CYCLE] 可以进场的都在复飞"，
     然后整条跑道空着等）。这里用没入选的离场/过境航班换回来，不动地面飞机
     （停机位配额另有保障）。
     """

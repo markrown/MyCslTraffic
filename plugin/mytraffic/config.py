@@ -78,7 +78,9 @@ DEFAULTS = {
     "range": {
         "enable": True,
         "strict": False,                # True = 超出档位半径的航班直接不显示
-        "hard_cut_nm": 20.0,            # 硬上限：离你超过这个距离的航班一律不选，任何档位都一样
+        # 30 nm：五边按 5 NM 一架铺开之后，队头 3 nm 起的 3/8/13/18/23/28 nm 正好排 6 架；
+        # 卡在 20 nm 只剩 3 架进近，落地循环会接不上（详见 config.toml 同名项）
+        "hard_cut_nm": 30.0,            # 硬上限：离你超过这个距离的航班一律不选，任何档位都一样
         "range_by_level": {             # 各档位的显示半径（海里）
             "low": 8,
             "medium": 12,

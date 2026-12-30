@@ -623,3 +623,26 @@ class XpLayer(object):
         if local is None:
             return None
         return local[1] / 0.3048
+
+    def probe_ground_msl_ft(self, lat, lon):
+        """该点地面的**海拔**（MSL 英尺），实测，不查表。
+
+        probe 的 locationY 是局部坐标（米），而 worldToLocal 的 alt 参数是海拔，
+        两个基准之间差着一个大地水准面高度（成都一带 10 米上下，双流实测约 34 ft）。
+        拿 worldToLocal(lat, lon, 0) 的 y 当"海拔 0"的基准相减，就能把探针结果换到
+        和空中那条摆放路径同一个基准上——不用去猜当地的 undulation 是多少，也不会
+        把探针的 y 当海拔再喂回去（那样整架飞机会沉到地面以下）。
+
+        用途：把"道面到底在海拔多少"测出来当地标高用（见 _field_surface_ft）。
+        打空 / 没命中 / 接口异常都返回 None。
+        """
+        local = self.probe_ground_local(lat, lon)
+        if local is None:
+            return None
+        base = self.world_to_local(lat, lon, 0.0)
+        if base is None:
+            return None
+        try:
+            return (float(local[1]) - float(base[1])) / 0.3048
+        except (TypeError, ValueError):
+            return None

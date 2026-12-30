@@ -124,6 +124,14 @@ def main():
     check("画出了机场与总班数", any("ZUUU" in t and "30 flights" in t for t in txt), txt[:2])
     check("画出了风和两条跑道",
           any("20L" in t and "20R" in t and "200/8kt" in t for t in txt), txt[1:2])
+    # 现在进离场共用同一个端，面板只写一条跑道（不写成 "arr 20L / dep 20L"）
+    same = _sched_data()
+    same["sched"]["rwy_dep"] = same["sched"]["rwy_arr"]
+    p_same = _panel()
+    p_same._body(same, lambda lv: None, lambda: None, lambda: None, lambda w: None)
+    line = [t for t in p_same.ig.texts if "RWY" in t]
+    check("进出场同一端时只写一条跑道",
+          len(line) == 1 and "RWY 20L" in line[0] and "dep" not in line[0], line)
     flight_lines = [t for t in txt if t.startswith(("0", "1", "2")) and "CSN" in t]
     check("一页正好 %d 行班次" % panelmod.ROWS_PER_PAGE,
           len(flight_lines) == panelmod.ROWS_PER_PAGE, len(flight_lines))

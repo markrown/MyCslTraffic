@@ -140,7 +140,7 @@ layer = FakeLayer(cam=(0.0, 495.0, 0.0))
 xp = FakeXp()
 items = [
     {"callsign": "CCA4101", "lat": 30.578 + 0.02, "lon": 103.947, "alt_ft": 4000,
-     "heading": 0, "ac_type": "A320", "on_ground": False},
+     "heading": 0, "ac_type": "A320", "on_ground": False, "route": "ZBAA-ZUUU"},
     {"callsign": "CES5812", "lat": 30.578 + 0.01, "lon": 103.947 + 0.005, "alt_ft": 2000,
      "heading": 0, "ac_type": "B738", "on_ground": False},
     {"callsign": "CSC8802", "lat": 30.578 + 0.006, "lon": 103.947 + 0.0015, "alt_ft": 1625,
@@ -154,6 +154,14 @@ check("画出 3 架（背后那架不画）", n == 3, "实际 %d" % n)
 names = " ".join(t[2] for t in xp.texts)
 check("标签带航班号", "CCA4101" in names and "CES5812" in names and "CSC8802" in names, names)
 check("地面航班标 GND", "GND" in names, names)
+route_texts = [t for t in xp.texts if t[2] == "ZBAA-ZUUU"]
+call_texts = [t for t in xp.texts if t[2] == "CCA4101"]
+check("航线单独一行显示", bool(route_texts), names)
+check("航线在航班号上方",
+      bool(route_texts and call_texts and route_texts[0][1] > call_texts[0][1] + 10.0),
+      "航线 y=%s 呼号 y=%s"
+      % (route_texts[0][1] if route_texts else None,
+         call_texts[0][1] if call_texts else None))
 check("背后航班没出现", "CSN9999" not in names, names)
 check("文字落在画面内", all(0 <= t[0] <= W and 0 <= t[1] <= H for t in xp.texts),
       "%r" % (xp.texts[:1],))

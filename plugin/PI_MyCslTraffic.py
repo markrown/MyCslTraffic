@@ -70,6 +70,7 @@ class PythonInterface(object):
         self.draw_phase = None
         self.menu = None
         self.menu_items = []
+        self.submenus = []
         self.last_update = 0.0
         self.enabled = False
         self.update_count = 0
@@ -414,39 +415,72 @@ class PythonInterface(object):
         # 菜单项文字做不了动态（appendMenuItem 的文字是创建时定死的），
         # 之前试过"关了之后重建菜单让文字变"，结果 X-Plane 正在处理这个点击时
         # 菜单被销毁，重建出来的菜单收不到点击 —— 用户就说"关了再也开不回来"。
-        entries = [("master_off", "总开关：关闭全部效果（清空飞机）"),
-                   ("master_on", "总开关：恢复全部效果（启动）")]
-        entries += [(lv, LEVEL_LABEL[lv]) for lv in RELOAD_ITEMS]
-        entries += [("reload", "重新载入配置 / CSL 索引"),
-                    ("panel", "显示/隐藏交通面板"),
-                    ("radar", "雷达窗口：显示/隐藏（本机为中心，35 NM 同心圆）"),
-                    ("overlay", "显示/隐藏屏幕状态行"),
-                    ("maplayer", "显示/隐藏地图航班标签"),
-                    ("hud", "显示/隐藏座舱浮字"),
-                    ("tcas", "TCAS：把 AI 飞机喂进交通仪表（开/关）"),
-                    ("sched", "面板：打开进离港时刻表"),
-                    ("sched_export", "导出当前机场时刻表 CSV"),
-                    ("motion", "飞机缓慢漂移 开/关"),
-                    ("alt_up", "地面飞机抬高 5 ft"),
-                    ("alt_down", "地面飞机降低 5 ft"),
-                    ("alt_reset", "地面高度偏移归零"),
-                    ("shift", "调试：把飞机挪到眼前"),
-                    ("dump", "把当前状态写进日志")]
-        for key, label in entries:
-            self._add_menu_item(key, label)
+        # 为什么按功能分组：21 项平铺时总开关、流量、窗口、调试挤在一起，
+        # 新用户很难一眼找到要点的东西；顶层只留最常用的启动/关闭，其余进子菜单。
+        self._add_menu_item("master_on", "启动 / 恢复全部效果")
+        self._add_menu_item("master_off", "关闭全部效果（清空飞机）")
+        self._add_submenu("交通流量", [
+            (lv, LEVEL_LABEL[lv]) for lv in RELOAD_ITEMS
+        ])
+        self._add_submenu("窗口与显示", [
+            ("panel", "交通面板  显示 / 隐藏"),
+            ("sched", "进离港时刻表  打开"),
+            ("radar", "雷达窗口  显示 / 隐藏"),
+            ("overlay", "屏幕状态行  显示 / 隐藏"),
+            ("maplayer", "地图航班标签  显示 / 隐藏"),
+            ("hud", "座舱航班浮字  显示 / 隐藏"),
+        ])
+        self._add_submenu("时刻表与工具", [
+            ("sched_export", "导出当前机场时刻表 CSV"),
+            ("motion", "飞机缓慢漂移  开 / 关"),
+            ("tcas", "TCAS 交通目标  开 / 关"),
+            ("reload", "重新载入配置 / CSL 索引"),
+            ("dump", "把当前状态写进日志"),
+        ])
+        self._add_submenu("高级调整", [
+            ("alt_up", "地面飞机抬高 5 ft"),
+            ("alt_down", "地面飞机降低 5 ft"),
+            ("alt_reset", "地面高度偏移归零"),
+            ("shift", "调试：把飞机挪到眼前"),
+        ])
 
-    def _add_menu_item(self, key, label):
+    def _add_menu_item(self, key, label, menu=None):
         try:
-            item = xp.appendMenuItem(self.menu, label, key)
-            if item:
+            item = xp.appendMenuItem(menu or self.menu, label, key)
+            if item is not None and item != -1:
                 self.menu_items.append(item)
             else:
                 self.log("[UI] 菜单项返回空: %s" % label)
         except Exception:
             self.log("[UI] 菜单项失败 %s:\n%s" % (label, traceback.format_exc()))
 
+    def _add_submenu(self, title, entries):
+        """在顶层菜单下建一个分组子菜单；建不出来就退回平铺，保证功能仍可达。"""
+        parent = None
+        try:
+            parent = xp.appendMenuItem(self.menu, title, None)
+        except Exception:
+            parent = None
+        sub = None
+        if parent is not None and parent != -1:
+            try:
+                sub = xp.createMenu(title, self.menu, parent, handler=self._menu_handler)
+            except Exception:
+                self.log("[UI] 创建子菜单 %s 失败:\n%s" % (title, traceback.format_exc()))
+                sub = None
+        if sub:
+            self.submenus.append(sub)
+            for key, label in entries:
+                self._add_menu_item(key, label, menu=sub)
+            return
+        # 子菜单不可用时宁可平铺到顶层，也不能让这些开关在界面上消失
+        for key, label in entries:
+            self._add_menu_item(key, label)
+
     def _menu_handler(self, menu_ref, item_ref):
         key = item_ref
+        if key is None:
+            return
         try:
             if key in RELOAD_ITEMS:
                 self._set_level(key)
@@ -487,6 +521,12 @@ class PythonInterface(object):
             self.log("[UI] 菜单动作异常 %r:\n%s" % (key, traceback.format_exc()))
 
     def _destroy_menu(self):
+        for sub in list(self.submenus):
+            try:
+                xp.destroyMenu(sub)
+            except Exception:
+                pass
+        self.submenus = []
         try:
             if self.menu:
                 xp.destroyMenu(self.menu)

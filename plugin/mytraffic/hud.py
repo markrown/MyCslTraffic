@@ -159,7 +159,7 @@ def project_point(cam, target, heading, pitch, roll, fov_h, fov_v, width, height
 
 
 class Hud(object):
-    """在 3D 视野里给每架飞机写两行标签：航班号 + 机型/高度/距离。"""
+    """在 3D 视野里给每架飞机写标签：航线 + 航班号 + 机型/高度/距离。"""
 
     COL_MAIN = (1.00, 0.94, 0.42)      # 航班号：亮黄
     COL_MAIN_GND = (0.62, 0.92, 1.00)  # 地面用浅蓝，一眼分清地面/空中
@@ -307,11 +307,15 @@ class Hud(object):
                 off += 1
                 continue
             sx, sy, _zc = p
-            # 航班号紧贴机顶（"贴在飞机身上"），机型/高度/距离放在它上方一行
+            # 从下往上依次是：航班号紧贴机顶、机型/状态/距离、航线（起点-终点）。
+            # 航线放最上方一行，按用户要求单独成行，不挤占原来的呼号和状态行。
             self._label(sx, sy + 2, it.get("callsign") or "?",
                         self.COL_MAIN_GND if it.get("on_ground") else self.COL_MAIN,
                         d, outline=True)
             self._label(sx, sy + 15, self._sub(it, d), self.COL_SUB, d, outline=False)
+            route = str(it.get("route") or "")
+            if route:
+                self._label(sx, sy + 28, route, self.COL_SUB, d, outline=False)
             n += 1
 
         self.drawn = n
@@ -381,12 +385,13 @@ class Hud(object):
 
     @staticmethod
     def _sub(it, dist_nm):
-        """第二行：机型 + 高度（或 GND）+ 距离。
+        """第二行：机型 + 高度（或滑行状态/跑道/机位）+ 距离。
 
         只能用纯 ASCII：XPLMDrawString 走的是单字节字体，写中文会变成乱码方块。
         """
+        from .traffic import ground_label
         ac = (it.get("ac_type") or "").strip() or "---"
         if it.get("on_ground"):
-            return "%s  GND  %.1fnm" % (ac, dist_nm)
+            return "%s  %s  %.1fnm" % (ac, ground_label(it), dist_nm)
         alt = int(it.get("alt_ft") or 0)
         return "%s  %dft  %.1fnm" % (ac, alt, dist_nm)

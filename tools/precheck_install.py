@@ -838,9 +838,14 @@ def main():
 
     print("\n[6.5] 菜单（XPLM 真实模型：一个菜单一个 handler + 每项一个 refCon）")
     keys = [it[2] for it in state["menu_items"]]
+    # 分组子菜单在父菜单里有一个 refCon=None 的占位项，真正可点的动作项不含它
+    action_keys = [k for k in keys if k is not None]
     labels = [it[1] for it in state["menu_items"]]
-    print("    菜单项 %d 个：%s" % (len(keys), " / ".join(labels)))
+    print("    菜单项 %d 个（动作 %d + 分组 %d）：%s"
+          % (len(keys), len(action_keys), len(keys) - len(action_keys), " / ".join(labels)))
     print("    refCon：%s" % ", ".join(str(k) for k in keys))
+    if len(pi.submenus) != 4:
+        problems.append("菜单应分成 4 个子菜单，实际 %d 个" % len(pi.submenus))
     draw_phase_at_enable = state["draw_phase"]
     print("    绘制回调 phase：%r（Phase_Window=50 才对）" % (draw_phase_at_enable,))
     menu_ok = False
@@ -1178,9 +1183,9 @@ def main():
     print("    恢复后：master=%s 面板=%s 状态行=%s 浮字=%s TCAS=%s 飞机=%d 绘制回调=%r 菜单=%s(%d 项)"
           % (back["master"], back["panel"], back["overlay"], back["hud"], back["tcas"],
              back["flights"], back["draw_phase"], back["menu"], back["menu_items"]))
-    if not back["menu"] or back["menu_items"] != 21:
-        problems.append("恢复后菜单失效或项数不对（%r / %d 项，应 21 项）"
-                        % (back["menu"], back["menu_items"]))
+    if not back["menu"] or back["menu_items"] != len(action_keys):
+        problems.append("恢复后菜单失效或可点项数不对（%r / %d 项，应 %d 项）"
+                        % (back["menu"], back["menu_items"], len(action_keys)))
     if not back["master"]:
         problems.append("总开关没恢复到 master=True")
     for k in ("panel", "overlay", "hud"):
@@ -1275,8 +1280,8 @@ def main():
     problems2 = []
     if len(state["instances"]) != 0 or len(state["objects"]) != 0:
         problems.append("停止后没有清理干净")
-    if len(keys) != 21:
-        problems.append("菜单项应为 21 个（含雷达窗口），实际 %d 个" % len(keys))
+    if len(action_keys) != 21:
+        problems.append("可点菜单项应为 21 个（含雷达窗口），实际 %d 个" % len(action_keys))
     for need in ("sched", "sched_export", "master_off", "master_on", "tcas", "radar"):
         if need not in keys:
             problems.append("菜单里缺 %s 项" % need)
@@ -1327,8 +1332,6 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-
-
 
 
 

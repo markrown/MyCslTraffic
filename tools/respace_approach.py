@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""把现有池里"同跑道进近机"重新按 3 NM 间隔铺开（不重新生成池、不动呼号/航线）。
+"""把现有池里"同跑道进近机"重新按 5 NM 间隔铺开（不重新生成池、不动呼号/航线）。
 
 为什么要有这个一次性工具：`tools/seed_pools.py` 的 `align_approach_runway()`
-已经把间距改成 3 NM 了，但已经发布的 `flight_pools/*.json` 还是旧的 6~14 NM 等分
-（10 架时间距 0.9 NM，几架飞机挤成一串同时进近）。重跑整个 seed_pools 会连呼号、
+已经把间距改成 5 NM 了，但已经发布的 `flight_pools/*.json` 还是旧的 3 NM 间距
+（用户实测 3 海里不够，落地时前后两架还是贴得近）。重跑整个 seed_pools 会连呼号、
 航线、涂装匹配一起变，风险太大；这里只改进近那几架的几何字段：
 
-    dist（距跑道头）→ 5, 8, 11, 14, ... NM（每架 3 NM）
+    dist（距跑道头）→ 5, 10, 15, 20, ... NM（每架 5 NM）
     lat/lon        → 五边延长线上对应点（横向偏出 0）
     alt_agl_ft     → 距离 × 318.3 ft（正好落在 3° 剖面上）
     alt_ft / heading / bearing / dist_nm 同步
@@ -29,8 +29,10 @@ sys.path.insert(0, PLUGIN)
 from mytraffic import airports as ap          # noqa: E402
 
 GLIDE_FT_PER_NM = 6076.0 * math.tan(math.radians(3.0))   # ≈318.3
-SEP_NM = 3.0
-START_NM = 5.0
+SEP_NM = 5.0
+# 队头摆 3 NM：一架在 3 NM 上接地前很正常，而"第一架就摆 5 NM"会让 20 NM 硬裁剪内
+# 少掉一架（5/10/15/20 里最后那个的"距机场参考点"已经 20.x NM，会被裁掉）。
+START_NM = 3.0
 
 
 def primary_end(block):

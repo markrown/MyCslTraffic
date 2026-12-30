@@ -23,6 +23,8 @@ from __future__ import annotations
 import time
 import traceback
 
+from .traffic import ground_label
+
 
 class MapLayer(object):
     """XPLMMap 图层：给每架在飞的 AI 飞机画一个"航班号 + 高度"的标签。"""
@@ -140,6 +142,6 @@ class MapLayer(object):
         # 地图标签走 X-Plane 自己的字体，但为跟面板/HUD 一致，这里也只用 ASCII
         cs = it.get("callsign") or "?"
         if it.get("on_ground"):
-            return "%s  GND" % cs
+            return "%s  %s" % (cs, ground_label(it))
         alt = float(it.get("alt_ft") or 0.0)
         return "%s  %d ft" % (cs, int(round(alt / 100.0) * 100))

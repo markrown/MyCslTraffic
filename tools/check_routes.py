@@ -263,8 +263,11 @@ def main():
     dup = [k for k, v in groups.items() if len(v) > 1 and len(set(v)) != len(v)]
     check("同一航线的离场机方位各不相同（不会叠成一个点）", not dup,
           "重复组 %s" % (dup[:2],))
+    # 容差 8°：这里比的是"从机场参考点看过去"的方位角。队头摆到 3 NM 之后，最近的
+    # 那架与参考点的连线角度和 30 NM 外那架能差 5~6°（参考点离跑道头 1~3 NM），
+    # 但它们仍然长在同一条五边延长线上——横向偏出 0 由 check_air 的池几何断言钉住。
     check("同一起飞机场的进近机方位基本一致（都压在五边延长线上，靠距离前后排开）",
-          all((max(v) - min(v)) <= 5.0 for v in app_brg.values()),
+          all((max(v) - min(v)) <= 8.0 for v in app_brg.values()),
           "偏移最大 %.1f°" % max([max(v) - min(v) for v in app_brg.values()] or [0.0]))
     check("整张池能一起换算", len(resolved) == len(data_z["flights"]))
     again = poolmod.resolve_positions(data_z["flights"], "ZUUU")

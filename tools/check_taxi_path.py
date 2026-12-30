@@ -343,17 +343,19 @@ def run_stand(icao, name, lat, lon):
     # 起降循环那架（在天上跑五边）也归 tick_ground 推，所以要连它一起清掉，
     # 才是真正"一个人都不用推"的局面。
     cyc = mgr._cycle_cs
+    held_locks = dict(mgr._rwy_lock)
     mgr._taxi_cs.clear()
-    mgr._cycle_cs = ""
+    mgr._rwy_lock.clear()
     if mgr.tick_ground() != 0:
         problems.append("%s %s: 没有飞机在滑时 tick_ground() 应该什么都不做" % (icao, name))
     if cyc and mgr._taxi.get(cyc) is not None:
         # 反过来：地上没人、但循环那架还在天上，必须照样把它推走，
         # 不能因为集合被清成空就让它在半空僵住。
-        mgr._cycle_cs = cyc
+        mgr._rwy_lock.update(held_locks)
         if mgr.tick_ground() <= 0:
             problems.append("%s %s: 循环那架 %s 在天上却没被每帧推进" % (icao, name, cyc))
-        mgr._cycle_cs = ""
+        mgr._rwy_lock.clear()
+    mgr._rwy_lock.update(held_locks)
     mgr.xp = real_xp
 
     travelled = traj[-1][4] if traj else 0.0

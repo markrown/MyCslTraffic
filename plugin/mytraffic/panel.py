@@ -205,22 +205,23 @@ class Panel(object):
     def _body(self, d, on_level, on_overlay, on_motion, on_page=None):
         ig = self.ig
 
-        ig.text_colored("MyCslTraffic", 0.62, 0.86, 1.0, 1.0)
+        ig.text_colored("MyCslTraffic  |  AI Traffic", 0.62, 0.86, 1.0, 1.0)
         tab = d.get("tab") or "live"
-        if ig.button(("* Live" if tab == "live" else "Live"), 92, 0) and on_page:
+        if ig.button(("* Traffic" if tab == "live" else "Traffic"), 100, 0) and on_page:
             on_page("live")
         ig.same_line(0.0, 4.0)
-        if ig.button(("* Timetable" if tab == "sched" else "Timetable"), 92, 0) and on_page:
+        if ig.button(("* Timetable" if tab == "sched" else "Timetable"), 100, 0) and on_page:
             on_page("sched")
-        ig.text("%s   local %s" % (d.get("airport") or "no airport nearby", d.get("clock") or "--:--"))
+        ig.text("Airport: %s    Local: %s"
+                % (d.get("airport") or "no airport nearby", d.get("clock") or "--:--"))
 
         if tab == "sched":
             self._sched_body(d, on_page)
             return
 
-        ig.text("Flying %d / limit %d    missing %d    CSL %d"
+        ig.text("Aircraft: %d active / %d limit    CSL: %d    Missing: %d"
                 % (d.get("shown", 0), d.get("limit", 0),
-                   d.get("missing", 0), d.get("csl", 0)))
+                   d.get("csl", 0), d.get("missing", 0)))
         ig.text("----------------------------------------")
 
         ig.text("Traffic level")
@@ -231,11 +232,11 @@ class Panel(object):
             if ig.button(text, 92, 0) and on_level:
                 on_level(lv)
 
-        ig.text("----------------------------------------")
+        ig.text("Aircraft near you (nearest first)")
         flights = d.get("flights") or []
         if not flights:
             ig.text("(no aircraft right now)")
-        for f in flights[:15]:
+        for f in flights[:12]:
             line = "%s  %s %s  %s" % (
                 f["callsign"], f["airline"], f["type"],
                 STATE_LABEL.get(f["state"], f["state"]))
@@ -246,10 +247,11 @@ class Panel(object):
                 ig.text_colored(line, 1.0, 0.84, 0.36, 1.0)   # 国内航司高亮
             else:
                 ig.text(line)
-        if len(flights) > 15:
-            ig.text("... %d more" % (len(flights) - 15))
+        if len(flights) > 12:
+            ig.text("... %d more (nearest 12 shown)" % (len(flights) - 12))
 
         ig.text("----------------------------------------")
+        ig.text("Display options")
         changed, _ = ig.checkbox("Status line (bottom left)", bool(d.get("overlay")))
         if changed and on_overlay:
             on_overlay()
@@ -261,8 +263,8 @@ class Panel(object):
         if tcas.startswith("ON"):
             ig.text_colored("TCAS " + tcas, 0.45, 0.95, 0.55, 1.0)
         else:
-            ig.text("TCAS off (menu: TCAS)")
-        ig.text("levels also switch from the menu")
+            ig.text("TCAS: off")
+        ig.text("More toggles: Plugins > MyCslTraffic")
 
     def _sched_body(self, d, on_page=None):
         """进离港时刻表页：每页 ROWS_PER_PAGE 班，按时刻排序。"""
@@ -275,9 +277,14 @@ class Panel(object):
             return
         ig.text_colored("%s  %s  %d flights" % (s["icao"], s.get("date") or "", s.get("total") or 0),
                         0.62, 0.86, 1.0, 1.0)
-        ig.text("wind %s   RWY arr %s / dep %s" % (s.get("wind") or "-", s.get("rwy_arr") or "-",
-                                                   s.get("rwy_dep") or "-"))
+        # 进离场共用同一条跑道时只写一条，免得看成"arr 20L / dep 20L"这种废话
+        a, dp = s.get("rwy_arr") or "-", s.get("rwy_dep") or "-"
+        if a == dp:
+            ig.text("wind %s   RWY %s" % (s.get("wind") or "-", a))
+        else:
+            ig.text("wind %s   RWY arr %s / dep %s" % (s.get("wind") or "-", a, dp))
         ig.text("----------------------------------------")
+        ig.text("TIME  A/D  CALLSIGN  TYPE  ROUTE       RUNWAY  STATUS")
         rows = s.get("rows") or []
         if not rows:
             ig.text("(no movements in this window)")
@@ -302,4 +309,3 @@ class Panel(object):
         if ig.button("Next", 70, 0) and on_page:
             on_page("sched_next")
         ig.text("runways follow live wind")
-

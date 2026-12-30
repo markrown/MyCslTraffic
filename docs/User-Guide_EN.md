@@ -13,7 +13,7 @@
 | | |
 |---|---|
 | Name | MyCslTraffic (local flight-pool AI traffic) |
-| Version | v1.1.0 |
+| Version | v1.1.2 |
 | Requires | X-Plane 12 + XPPython3 |
 | Operation | **Fully offline** — no network access, no ADS-B, no outbound requests of any kind |
 | Model source | The X-CSL package already installed on this machine (X-CSL mapping) |
@@ -36,8 +36,11 @@ Four traffic levels. **Every level guarantees at least 5 aircraft:**
 | High | 25 aircraft | 16 nm |
 | Ultra | 35 aircraft | 20 nm |
 
-There is also a **hard 20 nm cutoff**: no matter which level you pick — the fallback pool included —
-anything farther than 20 nm is simply never selected, so every aircraft stays within 20 nm of you.
+There is also a **hard 30 nm cutoff**: no matter which level you pick — the fallback pool included —
+anything farther than 30 nm is simply never selected, so every aircraft stays within 30 nm of you.
+Why not 20: with one aircraft every 5 nm on final, the slots at 3 / 8 / 13 / 18 / 23 / 28 nm are
+exactly six, and cutting at 20 nm would leave only three — the landing cycle would run dry after
+a few arrivals.
 
 Background traffic in the air **actually flies**: it advances along its heading every frame (not one hop
 every half second), and once an aircraft gets 40 nm from the airport it is removed and quietly comes back
@@ -204,17 +207,21 @@ that needs one launch from you.
 No menus to open — a panel appears in the top-left corner:
 
 ```
-+-- MyCslTraffic ----------------------------+
-| [* Live] [Timetable]                       |
-| ZUUU   local 10:24                         |
-| Flying 11 / limit 15   missing 0  CSL 5303  |
++-- MyCslTraffic | AI Traffic --------------+
+| [* Traffic] [Timetable]                    |
+| Airport: ZUUU    Local: 10:24              |
+| Aircraft: 11 active / 15 limit             |
+| CSL: 5303    Missing: 0                    |
 | Traffic level                              |
 | [Low 5] [* Med 15] [High 25] [Ultra 35]    |
+| Aircraft near you (nearest first)          |
 | CSC8802  CSC A319  GND  0.5 nm             |
 | CCA4105  CCA B738  DEP  2.0 nm             |
 | ...                                        |
+| Display options                            |
 | [ ] Status line (bottom left)              |
 | [ ] Slow drift                             |
+| TCAS: off                                  |
 +--------------------------------------------+
 ```
 
@@ -237,7 +244,7 @@ internal language changed.
 
 > **From this build on, the plugin starts switched off** (`[general] start_enabled = false`).
 > After loading it does nothing at all: no AI aircraft, no panel, no status line, no labels, and the draw
-> callback is not even registered. When you want it, click **「总开关：恢复全部效果」** in the menu and the
+> callback is not even registered. When you want it, click **「启动 / 恢复全部效果」** in the menu and the
 > apron refills on the next frame (models are not reloaded). Set `start_enabled = true` to get the old
 > "start on load" behaviour back.
 >
@@ -249,8 +256,8 @@ internal language changed.
 The top of the menu holds **two fixed items** (not one item with changing text):
 
 ```
-总开关：关闭全部效果（清空飞机）      turn everything off
-总开关：恢复全部效果（启动）            bring it back / start it
+启动 / 恢复全部效果                     bring it back / start it
+关闭全部效果（清空飞机）                turn everything off
 ```
 
 While it is off, the plugin's only remaining effect on the sim is those two entries:
@@ -284,18 +291,13 @@ off — if the artefact goes away it was this plugin, if it stays it was not.
 
 Menu bar `MyCslTraffic`:
 
-| Item | What it does |
+| Top level / submenu | Items and what they do |
 |---|---|
-| **总开关：关闭全部效果 / 恢复全部效果** | Two topmost items, see 3.1.1; both are idempotent |
-| Low / Medium / High / Ultra traffic | Switch level; identical to the panel buttons |
-| Reload config / CSL index | Use after editing `config.toml`, a pool, or installing new models — **no restart needed** |
-| Show/hide traffic panel | Collapse the panel |
-| Radar window: show/hide (own ship centred, 35 NM rings) | Opens a radar-style map of the traffic within 35 NM, see 3.4.4 |
-| Show/hide screen status line | One line of text in the bottom-left corner |
-| Show/hide map flight labels | Callsign labels on the built-in map, see 3.3 |
-| Show/hide cockpit labels | Floating callsigns next to each aircraft in the 3D view, see 3.4 |
-| TCAS: feed AI aircraft into traffic instruments (on/off) | Makes these aircraft X-Plane TCAS targets (G1000 / map / traffic instruments), see 3.4.3 |
-| Write current status to log | For troubleshooting |
+| Top level | **启动 / 恢复全部效果**, **关闭全部效果（清空飞机）**: see 3.1.1; both are idempotent |
+| 交通流量 (Traffic level) | Low / Medium / High / Ultra: switch level; identical to the panel buttons |
+| 窗口与显示 (Windows & labels) | Traffic panel, timetable, radar window, screen status line, map labels, cockpit labels — each show/hide |
+| 时刻表与工具 (Timetable & tools) | Export timetable CSV, slow drift on/off, TCAS targets on/off, reload config / CSL index (**no restart needed**), write current status to log |
+| 高级调整 (Advanced) | Ground aircraft +5 ft / -5 ft / reset offset, debug: move aircraft in front of you |
 
 The status line looks like this:
 
@@ -335,18 +337,20 @@ separate mechanism — see 3.4.
 
 ### 3.4 Callsign labels above the aircraft (like a network-client label)
 
-Sitting in the cockpit (or in an external view), every AI aircraft in view gets two lines of text
+Sitting in the cockpit (or in an external view), every AI aircraft in view gets three lines of text
 pinned above its tail:
 
 ```
-CCA4101                    <- top line: callsign (bright yellow; ground targets switch to pale blue)
-A320  3800ft  3.2nm        <- bottom line: type + altitude + distance from you
+ZUUU-ZLXY                  <- top line: origin-destination route (omitted if no route data)
+CCA4101                    <- middle line: callsign (bright yellow; ground targets switch to pale blue)
+A320  3800ft  3.2nm        <- bottom line: type + altitude/status + distance from you
 ```
 
-- Both lines carry a black outline, so they stay readable against a white fuselage or a bright apron
+- Text carries a black outline, so it stays readable against a white fuselage or a bright apron
 - The label sits **2 m above the top of the fuselage**, and taller types get a taller offset
   (A320 about 11.8 m, B77W about 18.5 m), so it never sinks into the airframe
-- Parked aircraft read `A320  GND  0.2nm`, which separates them from airborne traffic at a glance
+- On the ground: taxiing departures read `A320  DEP RWY 02L  1.2nm`, taxiing arrivals read
+  `A320  ARR GATE 105  1.2nm`, and static parked aircraft still read `A320  GND  0.2nm`
 - Full brightness inside 6 nm, slightly dimmed from 6 to 12 nm, dimmest beyond 12 nm
 - Only aircraft within 20 nm that are actually on screen are drawn (outside the field of view or
   behind you: skipped)
@@ -354,7 +358,7 @@ A320  3800ft  3.2nm        <- bottom line: type + altitude + distance from you
 - **Collapsing the top-left panel does not hide the labels.** They used to share one draw callback
   with the panel, so hiding the panel blanked every label; that bug is fixed
 
-To turn it off: menu → `Show/hide cockpit labels`, or set `[labels] screen = false` in `config.toml`.
+To turn it off: menu `窗口与显示 → 座舱航班浮字 显示 / 隐藏`, or set `[labels] screen = false` in `config.toml`.
 To change the range: `screen_max_nm` (default 20.0).
 
 The label anchors on **the same local coordinates that were used to place the instance**, rather than
@@ -376,16 +380,16 @@ announced in the log as `[HUD] 读不到 3D 投影矩阵，退回按视场角推
 
 > Two API limits, stated up front so they are not mistaken for bugs: `XPLMDrawString` uses a
 > single-byte font and cannot render non-ASCII text, so every label is pure ASCII (ground reads
-> `GND`, not "地面"); and the font size cannot scale with distance.
+> `DEP RWY 02L` / `ARR GATE 105` / `GND`, not Chinese); and the font size cannot scale with distance.
 
 The coordinate conventions are the one thing that is easy to get backwards, and they are pinned down
-by 29 geometric assertions in `tools\check_hud.py`: X is east, Y is up, Z is **south**; heading is
+by geometric assertions in `tools\check_hud.py`: X is east, Y is up, Z is **south**; heading is
 degrees clockwise from true north; the screen origin is the **bottom-left** corner; and zooming in
 (smaller FOV) must push a given point further from the screen centre.
 
 ### 3.4.1 Arrival / departure timetable (with runway in use)
 
-Open it from the panel's **Timetable** tab, or `MyCslTraffic → 面板：打开进离港时刻表`.
+Open it from the panel's **Timetable** tab, or `窗口与显示 → 进离港时刻表 打开`.
 
 The header carries the airport, the date, the number of movements, the current wind and the two runways:
 
@@ -408,10 +412,18 @@ status is `LANDED` / `APPROACH` / `SCHED` / `DEPARTED` / `DEPARTING`). 13 rows p
   meaning has changed between versions. Shuangliu therefore really is 02R/20L and 02L/20R, 3602 m each.
 - Which end is in use follows **the live wind**: the end with the largest headwind component
   `cos(wind direction − runway heading)` wins.
-- Arrivals and departures are split across parallel runways the way real airports do (segregated ops):
-  Capital 36L for landing / 36R for departure, Shuangliu 02R / 02L, Pudong 17L / 17R.
-- In calm wind (below 3 kt) the longest runway is used, taking the lower-numbered end (02 rather than 20),
-  which is also what real airports default to.
+- **Arrivals / approaches** follow the live wind only **between the two ends of the primary runway**
+  (the longest one); they never hop to another parallel or crossing runway — at Shuangliu that means
+  02R ↔ 20L, because the approach tracks in the flight pool are laid along the primary centreline.
+- **Departures** use a separate **second parallel runway** when one qualifies: same heading (≤10°),
+  length ≥2000 m, lateral spacing 300–2800 m, with its end chosen by the same headwind rule
+  (02R arrivals, 02L departures at Shuangliu). If no valid second runway exists (e.g. ZUTF's
+  second-longest runway is a crossing runway), departures fall back to the primary runway.
+- Each runway has its own lock, so landing rollout on one strip does not block lineup/takeoff on the
+  other. The timetable and live traffic call the same `circuit.pick_end` / `circuit.pick_dep_runway`
+  functions, so the runway printed is the runway actually used.
+- In calm wind (below 3 kt) the longest runway is used, taking its default end, which is also what
+  real airports default to.
 
 **The callsigns are the same ones parked outside your window**: the timetable is generated directly from
 `flight_pools\<ICAO>.json`, so the `CCA4101` you look up is the aircraft you can walk up to. Each pool
@@ -421,10 +433,10 @@ entry yields two movements; a gate entry is treated as a turnaround — an arriv
 Times are stable for a given flight and date (`crc32(callsign|date|slot)`) and reshuffle on the next day,
 so it reads like a real daily timetable while staying fully offline.
 
-To keep a copy: `MyCslTraffic → 导出当前机场时刻表 CSV`, written to
+To keep a copy: `时刻表与工具 → 导出当前机场时刻表 CSV`, written to
 `PythonPlugins\MyCslTraffic\logs\时刻表_ZUUU_2026-12-28.csv` with a UTF-8 BOM so Excel opens it cleanly.
 
-**If the panel will not open**: choosing `面板：打开进离港时刻表` first tries to bring the panel window up; if that
+**If the panel will not open**: choosing `进离港时刻表 打开` first tries to bring the panel window up; if that
 fails (for example PyOpenGL is missing) it automatically falls back to **painting the timetable as text on screen** —
 ASCII columns, 13 movements per page, and choosing the same menu item again turns to the next page (the footer shows
 `page x/y`). One of the two paths always works, so "the timetable cannot be opened in the sim" should no longer happen.
@@ -517,7 +529,8 @@ The window is a separate, draggable ImGui window (first open places it on the ri
 - **Every target** gets a dot, an 18 px **heading line** (pointing where the aircraft is going) and its callsign,
   coloured by state: ground yellow, arrival cyan, departure green, overflight grey.
 - **Flight info** next to the dot, up to three lines: `callsign` / `state + altitude` / `route`.
-  On the ground the second line reads `GND type`; airborne reads `APP 3500` or `DEP 12000` (rounded to 100 ft).
+  On the ground taxiing traffic reads `DEP RWY 02L type` or `ARR GATE 105 type` (static parking stays
+  `GND type`); airborne reads `APP 3500` or `DEP 12000` (rounded to 100 ft).
   The third line is the route from 3.4.2 (`ZUUU-ZULI`).
 - At most 20 targets get text (more turns into mush). If your own position cannot be read, the canvas shows
   a single `no own ship position` line instead of guessing a centre.
@@ -563,8 +576,8 @@ The arriving one (an `approach` flight from the pool, the one closest to the thr
 |---|---|
 | Handover | **Keeps the aircraft's current position** on the extended centreline (nose and lateral offset corrected, altitude on the 3° path). Nothing teleports. Pool approach points already sit on that line |
 | `final_cr` | 3° descent along the centreline, chasing a point 0.7–4 NM ahead |
-| `rollout` | Touchdown at 138 kt (last few dozen feet are a gentle flare), decelerates along the centreline, speed brakes out |
-| `vacate` | At 28 kt it turns off onto the nearest taxiway exit |
+| `rollout` | Touchdown at 138 kt (last few dozen feet are a gentle flare), decelerates along the centreline with speed brakes out, and **aims at the first reachable exit marking** (the edge from a runway-centreline anchor node out to the exit end - the line painted on the runway in the scenery). Only forward-swept markings qualify (apt.dat often also contains a backward-swept edge for the opposite landing direction), and only exits attached to the runway, so it never cuts across the grass to the second parallel taxiway. Braking is computed so it reaches the marking speed exactly at the start of the marking: 30 kt on a 30° rapid exit, 15 kt on a 90° connector |
+| `vacate` | Rolls along the runway to the start of the marking, then **tracks the exit marking itself** (25°/s turn rate, line-following); past the halfway point it stays within 8 m of the marking. The runway lock is released on exit |
 | `taxi_in` → `park` | Follows the real taxi centreline to its assigned stand and stops |
 
 > Altitude only ever goes down: once established it closes onto the 3° path at no more than
@@ -574,7 +587,7 @@ The arriving one (an `approach` flight from the pool, the one closest to the thr
 > levels off until the path descends to it.
 >
 > **Why the handover keeps the current position instead of a fixed FAF:** the pools are laid out
-> along the extended centreline at **3 NM spacing** (5 / 8 / 11 / 14 … NM), each one exactly on
+> along the extended centreline at **5 NM spacing** (3 / 8 / 13 / 18 / 23 / 28 … NM), each one exactly on
 > the 3° path. Snapping the chosen aircraft to a fixed 8 NM point would put it straight on top of
 > the aircraft already sitting there, and would drag an airborne aircraft backwards. The older
 > "airport centre + random bearing + random altitude" pools are what needed a fix-up: the
@@ -583,11 +596,13 @@ The arriving one (an `approach` flight from the pool, the one closest to the thr
 > turn and got kicked back into "re-approach" — orbiting for six or seven minutes without ever
 > landing. `tools/check_circuit.py` pins this down using that aircraft's real geometry.
 >
-> **Aircraft on the same final are 3 NM apart**, which is 955 ft of vertical separation on a 3°
+> **Aircraft on the same final are 5 NM apart**, which is 1,591 ft of vertical separation on a 3°
 > path — a staggered queue instead of three aircraft glued at the same altitude. Two runtime
-> guards keep it that way: inside 3 NM the follower's speed is clamped to the aircraft ahead, and
-> inside 2 NM it stops descending and flies level. When the landing aircraft slows down on the
-> runway, the follower no longer closes in on it.
+> guards keep it that way: inside 5 NM the follower's speed is clamped to the speed the aircraft
+> ahead is *actually flying* (not the spawn speed from the pool), and inside 3 NM it stops
+> descending and flies level. When the landing aircraft slows down on the runway, the follower no
+> longer closes in on it. Measured offline (`tools/check_landing_gap.py`, ZUUU, Ultra, 20 minutes):
+> 5.00 NM minimum spacing in the air, landings 2.15 minutes apart, zero go-arounds.
 >
 > Gear, flaps and lights follow the **height above the field** (`alt_ft − field elevation`):
 > clean above 3000 ft AGL on approach, gear down below it; on departure the gear comes up
@@ -941,7 +956,7 @@ The settings you'll actually touch:
 
 ```toml
 [general]
-start_enabled = false       # false = do nothing on load (click 「总开关：恢复全部效果」 to start)
+start_enabled = false       # false = do nothing on load (click 「启动 / 恢复全部效果」 to start)
                             # true  = start as soon as the plugin loads (old behaviour)
                             # keep it false when flying online, and make sure the plugin is off
 
@@ -974,6 +989,7 @@ ultra = 15
 
 [traffic.approach_quota]    # at least this many aircraft on approach (the landing queue)
                             # too few and the runway sits idle: the front one lands, the next goes around
+                            # 5 NM spacing on final leaves six of them inside the 30 nm cutoff
 low = 3
 medium = 4
 high = 5
@@ -998,7 +1014,8 @@ high = 16
 ultra = 20
 
 [range]
-hard_cut_nm = 20.0          # hard cutoff: anything farther is never selected (0 = no limit)
+hard_cut_nm = 30.0          # hard cutoff: anything farther is never selected (0 = no limit)
+                            # 30 not 20: a 5 nm final queue needs to reach 28 nm to hold six aircraft
 
 [labels]
 map = true                  # callsign labels on the built-in map
@@ -1150,8 +1167,9 @@ pushback, taxi, line-up, rotate at 145 kt, climb, despawn 40 NM out).
 - No networking, no ADS-B, no WorldTraffic data parsing
 - Approaches follow the runway centreline on a plain 3° profile — **not real SID/STAR or airways**;
   `earth_nav.dat` is never read and no FMS plan is written
-- Pushback / taxi / line-up / take-off / landing states exist, but there is no follow-the-leader
-  spacing, no go-around and no radio; ATC clearances are not simulated
+- Pushback / taxi / line-up / take-off / landing states exist, with 5 NM spacing on final and
+  go-arounds, but no follow-the-leader spacing on the ground and no radio;
+  ATC clearances are not simulated
 - No model downloads; you supply the models
 - No ATC integration
 

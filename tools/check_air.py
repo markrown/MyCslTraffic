@@ -132,14 +132,15 @@ def check_pool_geometry():
             if err > 400.0:
                 problems.append("池几何：%s %s 高度离 3° 剖面 %.0f ft（%.1f NM 处 %.0f ft）"
                                 % (icao, f.get("callsign"), err, d, float(f.get("alt_ft") or 0)))
-        # 同一条五边前后两架的间隔必须 ≥ 3 NM：以前 6~14 NM 等分，10 架只有 0.9 NM，
-        # 看起来就是三四架贴着同时进近（用户抱怨的那一幕）。
+        # 同一条五边前后两架的间隔必须 ≥ 5 NM：以前 6~14 NM 等分，10 架只有 0.9 NM，
+        # 看起来就是三四架贴着同时进近（用户抱怨的那一幕）；3 NM 也被用户判"不够"，
+        # 现在按 5 NM 铺开，5 NM 在 3° 剖面上差 1 591 ft。
         dists.sort()
         for i in range(1, len(dists)):
             gap = dists[i][0] - dists[i - 1][0]
             worst_gap = min(worst_gap, gap)
-            if gap < 3.0 - 0.05:
-                problems.append("进近间隔：%s %s 与 %s 只差 %.2f NM（要求 ≥3.0）"
+            if gap < 5.0 - 0.05:
+                problems.append("进近间隔：%s %s 与 %s 只差 %.2f NM（要求 ≥5.0）"
                                 % (icao, dists[i - 1][1], dists[i][1], gap))
     lines.append("池几何：%d 架进近全部压在五边延长线上，最大横向偏出 %.3f NM（%s），"
                  "高度离 3° 剖面最大 %.0f ft，同五边最小前后间隔 %.2f NM"
@@ -410,8 +411,8 @@ def check_in_trail():
     """同一五边上：后机不许追上前机、贴得太近不许再下降。
 
     用户抱怨的就是这个：三四架飞机在同一条五边、同一高度上排成一串。池子改成
-    3 NM 一架之后还剩下"落地那架减速、后面背景机不减"的追尾可能，所以运行时要
-    把后机速度压到前机速度，并在间距缩到 2 NM 以内时停止下降（平飞跟队）。
+    5 NM 一架之后还剩下"落地那架减速、后面背景机不减"的追尾可能，所以运行时要
+    把后机速度压到前机速度，并在间距缩到 3 NM 以内时停止下降（平飞跟队）。
     """
     mgr, clock = make_manager(True)
     geom, _how = mgr._runway_geom("ZUUU")
@@ -419,7 +420,7 @@ def check_in_trail():
         problems.append("进近间隔：取不到 ZUUU 跑道几何")
         return
     field = float(geom.get("field_ft") or mgr._ref_elev_ft)
-    d_front, d_rear = 7.0, 8.2          # 只差 1.2 NM，远小于 3 NM 的要求
+    d_front, d_rear = 7.0, 8.2          # 只差 1.2 NM，远小于 5 NM 的要求
     fl, fo = ct.on_centerline(geom, d_front)
     rl, ro = ct.on_centerline(geom, d_rear)
     add_air_flight(mgr, "FRT0001", fl, fo, ct.glide_alt_ft(field, d_front),
@@ -453,11 +454,39 @@ def check_in_trail():
         problems.append("进近间隔：前后两架高度只差 %.0f ft（要求 ≥150 ft 的垂直间隔）"
                         % (alt1_rear - alt_front))
     if not rr.get("sep_warn"):
-        problems.append("进近间隔：后机追到 3 nm 以内却没被标记（压速跟飞没生效）")
+        problems.append("进近间隔：后机追到 5 nm 以内却没被标记（压速跟飞没生效）")
     if not problems:
         lines.append("进近间隔：后机 320 kt 追 200 kt 前机，30 秒后间距仍 %.2f nm"
                      "（起 1.20），后机停在 %.0f ft、前机降到 %.0f ft，高度差 %.0f ft"
                      % (gap1, alt1_rear, alt_front, alt1_rear - alt_front))
+
+    # 第二组：间距 4 NM（> 停止下降的 3 NM 门限，< 5 NM 的压速门限）。
+    # 这时只该"压速追飞"、**不该**冻结高度——5 NM 改成门限之后，下面这个数最容易
+    # 被顺手抄错成"4 NM 也不许下降"，那样五边上会多出一排平飞不下来的飞机。
+    mgr2, clock2 = make_manager(True)
+    f2l, f2o = ct.on_centerline(geom, 7.0)
+    r2l, r2o = ct.on_centerline(geom, 11.0)
+    add_air_flight(mgr2, "FRT0002", f2l, f2o, ct.glide_alt_ft(field, 7.0),
+                   float(geom["hdg"]), 200.0, state="approach")
+    add_air_flight(mgr2, "RER0002", r2l, r2o, ct.glide_alt_ft(field, 11.0),
+                   float(geom["hdg"]), 320.0, state="approach")
+    alt2_rear0 = float(mgr2._flights["RER0002"]["alt_ft"])
+    for _ in range(300):
+        clock2[0] += DT
+        mgr2.tick_air()
+    rr2 = mgr2._flights.get("RER0002") or {}
+    gap2 = (ct.dist_to_thr(geom, rr2["pos"][0], rr2["pos"][1])
+            - ct.dist_to_thr(geom, mgr2._flights["FRT0002"]["pos"][0],
+                             mgr2._flights["FRT0002"]["pos"][1]))
+    if gap2 < 3.6:
+        problems.append("进近间隔：间距 4 NM 那一组 30 秒后只剩 %.2f nm（压速没生效）" % gap2)
+    if not rr2.get("sep_warn"):
+        problems.append("进近间隔：间距 4 NM（<5）却没被标记成压速跟飞")
+    if alt2_rear0 - float(rr2["alt_ft"]) < 50.0:
+        problems.append("进近间隔：间距 4 NM 时后机就不下降了（3 NM 以内才该停降）")
+    if not problems:
+        lines.append("进近间隔：间距 4 NM 那一组照样下降（掉了 %.0f ft），只把速度压到前机的 200 kt"
+                     % (alt2_rear0 - float(rr2["alt_ft"])))
 
 
 def main():

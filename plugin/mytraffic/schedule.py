@@ -7,8 +7,10 @@
 - 航班与机型 ← `flight_pools/<ICAO>.json` 里已有的航班池（所以时刻表里的航班号
   和你机坪上看到的飞机是同一批，不是另编一套）
 - 跑道与航向 ← `data/runways.json`（由 `tools/extract_runways.py` 从 apt.dat 抽出）
-- 用哪条跑道 ← 实时风（`sim/weather/aircraft/wind_direction_degt/speed_kts`）算逆风分量；
-  静风时按"最长跑道、编号小的那一端"作为主用方向。真实机场静风时也是这么定的。
+- 用哪条跑道 ← 实时风算逆风分量；落地/进近固定在**主用跑道**（最长那条）的两个端之间
+  换（02R ↔ 20L），静风时用编号小的那一端；起飞再问 `circuit.pick_dep_runway`，
+  有合格的平行第二条跑道就分到那条（同端同向），没有就沿用主用跑道。
+  时刻表必须和实际交通问同一套纯函数，否则面板写的跑道和画面上飞的对不上。
 
 班次时刻用 `crc32(航班号|日期|第几班)` 生成，同一天同一航班永远同一时刻（可重复、可查），
 换一天会重排——像真的时刻表每天不同，又不需要联网。
@@ -18,11 +20,11 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import zlib
 
 from . import airports as ap
+from . import circuit as ctmod
 from . import pool as poolmod
 
 ARR = "ARR"
@@ -52,60 +54,6 @@ def _ang_diff(a, b):
     return abs((a - b + 180.0) % 360.0 - 180.0)
 
 
-def _num_of(name):
-    """跑道端名里的编号：02R → 2、36L → 36。"""
-    digits = ""
-    for ch in str(name or ""):
-        if ch.isdigit():
-            digits += ch
-        elif digits:
-            break
-    return int(digits) if digits else -1
-
-
-def _pair_end(arr, picked):
-    """给到场跑道配一条离场跑道。
-
-    优先配"同一个编号、另一侧"的平行跑道（36L ↔ 36R、02R ↔ 02L），真实机场就是这么分流的。
-    没有同编号的（如天府 01 / 02），才退到"航向相近且长度相差不到 25%"的另一条。
-    这条规则是为了避免出现"36L 落地、01 起飞"这种名字看着不对劲的组合：
-    虽然两者航向几乎一样，但在首都机场 01 并不是常态运行的那一侧。
-    """
-    arr_name = arr["end"].get("name") or ""
-    arr_num = _num_of(arr_name)
-    arr_len = float(arr["rwy"].get("length_m") or 0.0)
-    for cand in picked[1:]:
-        other = cand["end"].get("name") or ""
-        if arr_num > 0 and _num_of(other) == arr_num and other != arr_name:
-            return cand
-    for cand in picked[1:]:
-        cl = float(cand["rwy"].get("length_m") or 0.0)
-        if _ang_diff(cand["hdg"], arr["hdg"]) < 25.0:
-            long_, short = max(arr_len, cl), min(arr_len, cl)
-            if long_ <= 0 or (long_ - short) / long_ < 0.25:
-                return cand
-    return arr
-
-
-def _preferred_end(rwy, wind_dir_deg, wind_kts):
-    """一条跑道上选"今天用哪一端"。
-
-    有风：逆风分量最大的一端（cos(风来向 − 端航向) 最大）。
-    静风：取航向落在 0~180 的那一端 —— 就是编号小的那一端（02 而不是 20、11 而不是 29），
-    这也是真实机场静风时的默认主用方向。
-    """
-    ends = rwy.get("ends") or []
-    if not ends:
-        return None
-    if wind_kts >= 3.0:
-        return max(ends, key=lambda e: math.cos(
-            math.radians(wind_dir_deg - float(e.get("hdg") or 0.0))))
-    low = [e for e in ends if float(e.get("hdg") or 0.0) < 180.0]
-    if low:
-        return low[0]
-    return sorted(ends, key=lambda e: float(e.get("hdg") or 0.0))[0]
-
-
 class Schedule(object):
     def __init__(self, path, log=print):
         self.log = log
@@ -132,37 +80,28 @@ class Schedule(object):
     def pick_runways(self, icao, wind_dir_deg, wind_kts):
         """返回 {'arr':端名, 'dep':端名, 'wind':'240/5', 'how':'说明'}。
 
-        逆风分量 = cos(风来向 − 跑道端航向)：等于 1 表示正对着吹，最适合落地/起飞。
-        到场和离场通常分用两条平行跑道（real world 的 segregated ops），
-        所以第二条跑道的逆风分量只要不太差就分给离场。
+        这里**和实际交通问同一组函数**：落地用 `circuit.pick_end`，起飞用
+        `circuit.pick_dep_runway`，所以表格写哪条落地、哪条起飞，画面上就真是那两条；
+        没有合格平行第二跑道时 dep 和 arr 同名，和单跑道回退行为一致。
         """
         block = self.data.get(icao) or {}
-        rwys = block.get("runways") or []
         wind_txt = "%03d/%dkt" % (int(round(wind_dir_deg)) % 360, int(round(wind_kts)))
-        if not rwys:
+        if not (block.get("runways") or []):
             return {"arr": "", "dep": "", "wind": wind_txt, "how": "该机场没有跑道数据"}
-
-        picked = []
-        for r in rwys:
-            end = _preferred_end(r, wind_dir_deg, wind_kts)
-            if not end:
-                continue
-            hdg = float(end.get("hdg") or 0.0)
-            picked.append({"head": math.cos(math.radians(wind_dir_deg - hdg)),
-                           "rwy": r, "end": end, "hdg": hdg})
-        if not picked:
-            return {"arr": "", "dep": "", "wind": wind_txt, "how": "跑道端数据不可用"}
-
-        if wind_kts >= 3.0:
-            picked.sort(key=lambda x: -x["head"])
-            how = "逆风分量 %.2f" % picked[0]["head"]
+        rwy, end, how = ctmod.pick_end(block, wind_dir_deg, wind_kts)
+        if not rwy or not end:
+            return {"arr": "", "dep": "", "wind": wind_txt, "how": how or "跑道端数据不可用"}
+        arr_name = str(end.get("name") or "")
+        dep_rwy, dep_end, dep_how = ctmod.pick_dep_runway(
+            block, wind_dir_deg, wind_kts, rwy, end)
+        if dep_rwy and dep_end:
+            dep_name = str(dep_end.get("name") or "")
+            how = "%s；落地 %s、起飞 %s（%s）" % (how, arr_name, dep_name, dep_how)
         else:
-            how = "静风，按最长跑道"          # runways.json 已按长度降序
-
-        arr = picked[0]
-        dep = _pair_end(arr, picked)
-        return {"arr": arr["end"].get("name") or "", "dep": dep["end"].get("name") or "",
-                "wind": wind_txt, "how": how}
+            dep_name = arr_name
+            how = "%s；没有合格的平行第二跑道（%s），起飞也走 %s" % (
+                how, dep_how, arr_name)
+        return {"arr": arr_name, "dep": dep_name, "wind": wind_txt, "how": how}
 
     # ------------------------------------------------------------ 班次生成
     def build(self, icao, flights, date_str, now_min, wind_dir_deg=0.0, wind_kts=0.0,

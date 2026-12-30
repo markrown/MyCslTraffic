@@ -525,8 +525,10 @@ STAMP = "%s 重生成（含起讫），可自由修改" % time.strftime("%Y-%m-%
 # --------------------------------------------------------------- 按跑道摆位
 RUNWAYS_JSON = os.path.join(PLUGIN, "data", "runways.json")
 GLIDE_FT_PER_NM = 6076.0 * math.tan(math.radians(3.0))    # ≈318.3，和 circuit.py 同一个数
-APPROACH_MIN_NM, APPROACH_MAX_NM = 5.0, 32.0
-APPROACH_SEP_NM = 3.0        # 同一条五边上前后两架的间隔（真机进近 3~5 NM，用户要求 ≥3）
+# 队头 3 NM、之后每架 5 NM：3 NM 上已经有飞机在接地前很正常，而从 5 NM 起摆会让
+# "距机场参考点 ≤20 NM"的那一架少掉一条（[range] hard_cut_nm = 20 按参考点算）。
+APPROACH_MIN_NM, APPROACH_MAX_NM = 3.0, 58.0
+APPROACH_SEP_NM = 5.0        # 同一条五边上前后两架的间隔（真机进近 3~5 NM，用户改成 5）
 
 
 def load_runways():
@@ -561,8 +563,8 @@ def align_approach_runway(flights, icao, runways_all):
     飞机只能先以 2500 ft/min 俯冲，再横着掠过机场、飞到 11 NM 外的五边入口补位，
     掉头时横向收不回来又被踢回"重进近"，绕着机场一圈一圈转，六七分钟也落不下来。
 
-    现在改成：沿五边延长线、离跑道头 6~14 NM，alt_agl = 距离 × 318 ft——飞机本身就
-    长在 3° 剖面上，进近段只剩一条直线下滑。运行时真落地那架由起降循环按当时的
+    现在改成：沿五边延长线、从 5 NM 起每 5 NM 一架，alt_agl = 距离 × 318 ft——飞机本身
+    就长在 3° 剖面上，进近段只剩一条直线下滑。运行时真落地那架由起降循环按当时的
     风向重新摆到当端五边上（见 traffic._maybe_runway_cycle）。
     """
     block = runways_all.get(icao) or {}
@@ -581,10 +583,12 @@ def align_approach_runway(flights, icao, runways_all):
            if str(f.get("state") or "").lower() == "approach"]
     if not app:
         return flights
-    # 沿五边**按 3 NM 间隔**排开。以前是 6~14 NM 等分，10 架时间距只有 0.9 NM——
+    # 沿五边**按 5 NM 间隔**排开。以前是 6~14 NM 等分，10 架时间距只有 0.9 NM——
     # 同一跑道、同一条 3° 剖面上三四架挤成一串，高度只差两三百英尺，看着就是
-    # "几架飞机贴在一起同时进近"，实在离谱。现在从 5 NM 起每 3 NM 一架，
-    # 3 NM 在 3° 剖面上正好差 955 ft，前后有真间隔。
+    # "几架飞机贴在一起同时进近"，实在离谱。现在从 5 NM 起每 5 NM 一架，
+    # 5 NM 在 3° 剖面上正好差 1 591 ft，前后有真间隔。
+    # （5 NM 是用户实测"3 海里不够"之后定的；最远那架可能铺到 30 NM 开外，超出
+    #   `[range] hard_cut_nm`（20 NM）的几条只是池里的备选，不会被选中。）
     app.sort(key=lambda x: str(x.get("callsign") or ""))
     n = len(app)
     for i, f in enumerate(app):

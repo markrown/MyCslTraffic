@@ -82,7 +82,7 @@ def main():
     check(cfgmod.level_limit(cfg, "low") == 5, "低档上限=5")
     check(cfgmod.level_limit(cfg, "high") == 25, "高档上限=25")
     check(abs(cfgmod.range_nm(cfg, "ultra") - 20.0) < 1e-6, "极高档半径=20nm")
-    check(abs(float(cfg["range"].get("hard_cut_nm", 0)) - 20.0) < 1e-6, "硬裁剪=20nm")
+    check(abs(float(cfg["range"].get("hard_cut_nm", 0)) - 30.0) < 1e-6, "硬裁剪=30nm（5 NM 一架的进近队要 6 架）")
 
     # ---------------------------------------------------------- 2 航班池
     print("\n[2] 航班池读取与校验")

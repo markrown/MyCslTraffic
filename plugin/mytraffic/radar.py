@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import math
 
+from .traffic import ground_label
+
 NM_M = 1852.0
 LAT_M = 110540.0            # 1 度纬度多少米（够用：半径 65 km 内误差 < 0.5%）
 LON_M = 111320.0            # 1 度经度在赤道上的米数，要乘 cos(lat)
@@ -130,7 +132,8 @@ def blip_lines(item, show_route=True):
     tag = STATE_TXT.get(state, "---")
     ac_type = str(item.get("type") or "")
     if item.get("on_ground"):
-        l2 = ("GND  " + ac_type) if ac_type else "GND"
+        tag = ground_label(item)
+        l2 = ("%s  %s" % (tag, ac_type)).rstrip() if ac_type else tag
     else:
         alt = int(round(float(item.get("alt_ft") or 0.0) / 100.0)) * 100
         l2 = "%s  %d" % (tag, alt)

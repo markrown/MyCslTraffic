@@ -3,7 +3,10 @@
 
 player 关心三件事，这里就钉这三件：
 1. 跑道数据是不是真从 apt.dat 来的（长度、两端名字对得上真实的双流 02R/20L、02L/20R）；
-2. 给什么风，就选什么跑道（逆风分量最大），静风时取编号小的一端；
+2. 给什么风，落地端就在**主用跑道的两个端之间换**（逆风分量最大，静风用默认端），
+   不跨到别的平行/斜交跑道上去；起飞再按 `circuit.pick_dep_runway` 分到同向的
+   第二条平行跑道，没有就退回主跑道。表格里的跑道必须等于实际交通用的那两条
+   （`circuit.pick_end` 与 `seed_pools.primary_end` 的落地规则仍然一致）；
 3. 时刻表本身稳定、按时刻排序、过站航班先到后走、状态能对上"现在"。
 
 用法：python tools/check_schedule.py
@@ -17,8 +20,11 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "plugin"))
+sys.path.insert(0, HERE)
 
+from mytraffic import circuit as cir           # noqa: E402
 from mytraffic import schedule as sch          # noqa: E402
+import seed_pools                              # noqa: E402  只为了对"主用跑道"规则
 
 RUNWAYS = os.path.join(ROOT, "plugin", "data", "runways.json")
 
@@ -51,22 +57,51 @@ def main():
     hd = float(zuuu[0]["ends"][0]["hdg"]) if zuuu else 0.0
     check("02R 航向在 0~45°", 0.0 <= hd <= 45.0, hd)
 
-    print("[2] 按风选跑道")
+    print("[2] 按风换端：落地走主跑道，起飞分到第二条平行跑道")
     r = s.pick_runways("ZUUU", 200.0, 8.0)
-    check("风 200° → 用南向跑道（20L/20R）",
-          r["arr"] and r["arr"].startswith("20"), r)
-    check("到场/离场分用两条平行跑道", r["arr"] != r["dep"], "%s / %s" % (r["arr"], r["dep"]))
+    check("风 200° → 用南向那一端（20L）", r["arr"] == "20L", r)
+    check("风 200° 起飞走平行第二条（20R）", r["dep"] == "20R",
+          "%s / %s" % (r["arr"], r["dep"]))
     r2 = s.pick_runways("ZUUU", 20.0, 8.0)
-    check("风 020° → 用北向跑道（02R/02L）",
-          r2["arr"] and r2["arr"].startswith("02"), r2)
-    check("风 020° 也分流", r2["arr"] != r2["dep"], "%s / %s" % (r2["arr"], r2["dep"]))
+    check("风 020° → 换回北向那一端（02R）", r2["arr"] == "02R", r2)
+    check("风 020° 起飞走平行第二条（02L）", r2["dep"] == "02L",
+          "%s / %s" % (r2["arr"], r2["dep"]))
     r3 = s.pick_runways("ZUUU", 0.0, 0.0)
-    check("静风 → 编号小的一端（02R）", r3["arr"] == "02R", r3)
-    check("静风也给出离场跑道", bool(r3["dep"]), r3)
+    check("静风 → 默认端（02R）", r3["arr"] == "02R", r3)
+    check("静风起飞也分到第二条（02L）", r3["dep"] == "02L", r3)
     r4 = s.pick_runways("ZBAA", 350.0, 6.0)
-    check("首都风 350° → 用 36 跑道", r4["arr"] in ("36R", "36L"), r4)
+    check("首都风 350° → 主跑道 01/19 的逆风端（01）", r4["arr"] == "01", r4)
+    check("首都风 350° 起飞走同向平行跑道（36R）", r4["dep"] == "36R",
+          "%s / %s" % (r4["arr"], r4["dep"]))
     bad = s.pick_runways("XXXX", 0.0, 0.0)
     check("没有跑道数据时安全返回空", bad["arr"] == "" and bad["dep"] == "", bad)
+
+    # 真正的约束：不管什么风，选中的端都必须属于"主用跑道"，而且和池里铺五边用的端同规则。
+    print("[2b] 换端不换跑道（14 个机场 × 12 个风向）")
+    off_runway, off_seed, off_dep = [], [], []
+    for icao, block in sorted(s.data.items()):
+        rwy, low = cir.primary_runway(block)
+        srwy, slow = seed_pools.primary_end(block)
+        if not rwy or not srwy or low.get("name") != slow.get("name") \
+                or float(rwy.get("length_m") or 0) != float(srwy.get("length_m") or 0):
+            off_seed.append(icao)
+        owned = set(str(e.get("name") or "") for e in (rwy.get("ends") or []))
+        for wd in range(0, 360, 30):
+            for wk in (0.0, 6.0):
+                g, e, how = cir.pick_end(block, wd, wk)
+                got = str((e or {}).get("name") or "")
+                if not e or got not in owned:
+                    off_runway.append((icao, wd, wk, got, sorted(owned)))
+                elif s.pick_runways(icao, wd, wk)["arr"] != got:
+                    off_runway.append((icao, wd, wk, "表格不一致 " + got, sorted(owned)))
+                dr, de, _dh = cir.pick_dep_runway(block, wd, wk, rwy, e)
+                want_dep = str((de or {}).get("name") or got)
+                if s.pick_runways(icao, wd, wk)["dep"] != want_dep:
+                    off_dep.append((icao, wd, wk, want_dep,
+                                    s.pick_runways(icao, wd, wk)["dep"]))
+    check("主用跑道与池的 primary_end 完全一致", not off_seed, off_seed)
+    check("任何风向下都不跑到别的跑道上", not off_runway, off_runway[:3])
+    check("任何风向下起飞跑道都与实际交通同一个判断", not off_dep, off_dep[:3])
 
     print("[3] 班次生成")
     flights = _fake_pool()
