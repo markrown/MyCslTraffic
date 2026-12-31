@@ -20,14 +20,18 @@ API 事实（XPLM，已核实）：
 """
 from __future__ import annotations
 
+import os
 import time
 import traceback
 
 from .traffic import ground_label
 
+MAP_ICON_FILE = "map_aircraft_black.png"
+MAP_ICON_UI_WIDTH = 18.0       # 图标目标宽度（X-Plane 地图 UI 单位/像素量级）
+
 
 class MapLayer(object):
-    """XPLMMap 图层：给每架在飞的 AI 飞机画一个"航班号 + 高度"的标签。"""
+    """XPLMMap 图层：给每架在飞的 AI 飞机画一个纯黑飞机图标 + 航班号标签。"""
 
     def __init__(self, xp_mod, mgr, log=print, enabled=True):
         self.xp = xp_mod
@@ -38,7 +42,10 @@ class MapLayer(object):
         self._last_probe = 0.0
         self._warned = False
         self._drawn = 0
+        self._icon_drawn = 0
         self._logged_once = False
+        self._icon_logged_once = False
+        self._icon_xp_path = None
 
     # ---------------------------------------------------------------- 安装
     def install(self):
@@ -75,6 +82,7 @@ class MapLayer(object):
                 self.xp.MapLayer_Markings,
                 delete=self._on_delete,
                 draw=self._on_draw,
+                icon=self._on_icon,
                 showToggle=1,
                 name="MyCslTraffic 航班",
                 refCon=None,
@@ -98,7 +106,8 @@ class MapLayer(object):
         self.log("[MAP] 地图航班标签 %s" % ("开启" if self.enabled else "关闭"))
 
     def stats(self):
-        return {"layer_id": self.layer_id, "enabled": self.enabled, "drawn": self._drawn}
+        return {"layer_id": self.layer_id, "enabled": self.enabled,
+                "drawn": self._drawn, "icons": self._icon_drawn}
 
     # ---------------------------------------------------------------- 绘制
     def _on_draw(self, *args):
@@ -136,6 +145,85 @@ class MapLayer(object):
         if n and not self._logged_once:
             self._logged_once = True
             self.log("[MAP] 首次成功画出 %d 个航班标签" % n)
+
+    @staticmethod
+    def _map_units_from_args(args):
+        """从 icon 回调参数里取 mapUnitsPerUserInterfaceUnit。
+
+        不同 XPPython3 版本可能把 bounds 作为 list 传入（7 个参数），也可能把
+        bounds 的四个 float 摊平传入（10 个参数）；两种都兼容。
+        """
+        if len(args) >= 4 and isinstance(args[1], (list, tuple)):
+            try:
+                return float(args[3])
+            except (TypeError, ValueError):
+                return 0.0
+        if len(args) >= 7:
+            try:
+                return float(args[6])
+            except (TypeError, ValueError):
+                return 0.0
+        return 0.0
+
+    def _icon_path(self):
+        """X-Plane 的图标路径要相对 X-Plane 根目录（安装态就在插件 data 下）。"""
+        if self._icon_xp_path:
+            return self._icon_xp_path
+        abs_path = os.path.join(self.mgr.plugin_dir, "data", MAP_ICON_FILE)
+        path = abs_path
+        root = getattr(self.mgr, "xplane_root", "") or ""
+        if root:
+            try:
+                rel = os.path.relpath(abs_path, root)
+                if not rel.startswith(".."):
+                    path = rel
+            except Exception:
+                pass
+        self._icon_xp_path = path.replace("\\", "/")
+        return self._icon_xp_path
+
+    def _on_icon(self, *args):
+        """XPLMMap 图标回调：同一架飞机的纯黑轮廓，按真实航向旋转。"""
+        if not self.enabled or len(args) < 3:
+            return
+        layer_id = args[0]
+        projection = args[-2]
+        try:
+            items = self.mgr.map_items()
+        except Exception:
+            return
+        if not items:
+            self._icon_drawn = 0
+            return
+        map_units = self._map_units_from_args(args)
+        width = MAP_ICON_UI_WIDTH * map_units if map_units > 0.0 else MAP_ICON_UI_WIDTH
+        icon_path = self._icon_path()
+        n = 0
+        for it in items:
+            try:
+                pos = self.xp.mapProject(projection, it["lat"], it["lon"])
+                if not pos:
+                    continue
+                heading = float(it.get("heading") or 0.0)
+                north = 0.0
+                north_fn = getattr(self.xp, "mapGetNorthHeading", None)
+                if callable(north_fn):
+                    try:
+                        north = float(north_fn(projection, pos[0], pos[1]) or 0.0)
+                    except Exception:
+                        north = 0.0
+                self.xp.drawMapIconFromSheet(
+                    layer_id, icon_path, 0, 0, 1, 1,
+                    pos[0], pos[1], self.xp.MapOrientation_Map,
+                    (heading + north) % 360.0, width,
+                )
+                n += 1
+            except Exception:
+                continue
+        self._icon_drawn = n
+        if n and not self._icon_logged_once:
+            self._icon_logged_once = True
+            self.log("[MAP] 首次成功画出 %d 个飞机图标（纯黑，按航向旋转）" % n)
 
     @staticmethod
     def _text(it):

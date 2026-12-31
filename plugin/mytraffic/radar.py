@@ -1,10 +1,9 @@
 # -*- coding: utf-8 -*-
-"""雷达式地图窗口：以**本机**为中心，35 nm 同心圆 + 跑道线段 + 目标点/航向线/航班信息。
+"""雷达式地图：以**本机**为中心（默认 20 nm，可缩放 4~160 nm），同心圆 + 跑道线段 + 目标点/航向线/航班信息。
 
-为什么要单独一个窗，而不是塞进交通面板：
-面板是窄长条，雷达需要正方形画布和固定半径比例（35 nm 就是 35 nm），
-挤在文字列表下面会两头都难受。这里照抄 ``panel.py`` 的窗口骨架
-（``xp_imgui.Window`` + 每帧绘制回调），但内容换成一帧画布。
+早期它是独立窗口；现在主界面把它嵌进「进离港时刻表」页的右栏
+（``draw_embedded``），左边查班次、右边看雷达，同一个窗口完成。
+本文件仍保留独立窗口的骨架以兼容旧调用，但 ``PI_MyCslTraffic`` 不再调用。
 
 三个必须记住的约束（和面板一样）：
 1. 每帧的 new_frame / begin / render / 鼠标事件都由 ``xp_imgui`` 的窗口回调负责，
@@ -81,9 +80,16 @@ def ring_list(radius_nm, every_nm):
 
 
 # 缩放能到哪些档、圈距怎么跟着变：都是纯数值，离线可断言
-ZOOM_STEP = 1.35                       # 滚一格放大 35%
-ZOOM_MIN_NM = 4.0                      # 再小就贴脸了，跑道会挡住整块屏
-ZOOM_MAX_NM = 160.0                    # 再大画布上全是圈，没意义
+ZOOM_STEP = 1.35                       # 滚轮/按钮按这个倍率就近落到下面的整数档
+RADIUS_LEVELS = (4.0, 5.0, 8.0, 10.0, 15.0, 20.0, 25.0, 35.0, 50.0, 70.0, 100.0, 160.0)
+ZOOM_MIN_NM = RADIUS_LEVELS[0]         # 再小就贴脸了，跑道会挡住整块屏
+ZOOM_MAX_NM = RADIUS_LEVELS[-1]        # 再大画布上全是圈，没意义
+
+
+def snap_radius(radius_nm):
+    """缩放后落到最接近的预设半径，避免出现 25.9、19.2 这种怪数字。"""
+    r = max(ZOOM_MIN_NM, min(ZOOM_MAX_NM, float(radius_nm)))
+    return min(RADIUS_LEVELS, key=lambda v: abs(v - r))
 
 
 def ring_step(radius_nm, want_nm=5.0):
@@ -91,8 +97,16 @@ def ring_step(radius_nm, want_nm=5.0):
 
     半径 35 nm 时用配置里的 5 nm（正好 7 圈）；缩到 12 nm 还画 5 nm 一圈就只剩两圈，
     看着不像雷达，所以自动降到 2 nm；放到 120 nm 则升到 20 nm。
+    优先选能整除半径的圈距（15 nm → 2.5 nm，外圈正好落在 15），
+    实在找不到整除的再退回旧规则，避免外圈出现 14/15 这种半截刻度。
     """
     radius_nm = float(radius_nm)
+    # 第一轮：同时满足 5~9 圈且能整除半径
+    for cand in (0.5, 1.0, 2.0, 2.5, 5.0, 10.0, 20.0, 25.0, 50.0):
+        n = radius_nm / cand
+        if 4.5 <= n <= 9.5 and abs(n - round(n)) < 1e-6:
+            return cand
+    # 第二轮：任意半径的保底规则
     for cand in (0.5, 1.0, 2.0, 2.5, 5.0, 10.0, 20.0, 25.0, 50.0):
         n = radius_nm / cand
         if 4.5 <= n <= 9.5:
@@ -149,9 +163,9 @@ def in_range(x_m, y_m, radius_m):
 
 
 class Radar(object):
-    """一个可拖动、可缩放的方形雷达窗口（本机为中心，正北朝上）。"""
+    """一个可缩放的方形雷达画布（本机为中心，正北朝上）。"""
 
-    def __init__(self, log=print, radius_nm=35.0, ring_nm=5.0,
+    def __init__(self, log=print, radius_nm=20.0, ring_nm=5.0,
                  heading_line=True, show_route=True, max_labels=20):
         self.log = log
         self.ig = None
@@ -186,13 +200,13 @@ class Radar(object):
             from XPPython3 import xp as xpmod
             from XPPython3 import xp_imgui as xpimgui
         except Exception as exc:
-            self.log("[RADAR] 拿不到 xp_imgui（多半缺 PyOpenGL），雷达窗口不可用: %s" % exc)
+            self.log("[RADAR] 拿不到 xp_imgui（多半缺 PyOpenGL），雷达不可用: %s" % exc)
             return True
         self.xp = xpmod
         self.xp_imgui = xpimgui
         self.can_window = True
-        self.log("[RADAR] 雷达窗口就绪（%.0f nm，每 %.0f nm 一圈）"
-                 % (self.radius_nm, self.ring_nm))
+        self.log("[RADAR] 雷达就绪（基准半径 %.0f nm，缩放 %g~%g nm）"
+                 % (self.base_nm, ZOOM_MIN_NM, ZOOM_MAX_NM))
         return True
 
     def bind(self, get_data):
@@ -215,7 +229,7 @@ class Radar(object):
 
     # ------------------------------------------------------------ 缩放
     def zoom(self, factor):
-        """按倍数缩放，夹在 4~160 nm 之间；返回缩放后的半径。"""
+        """按倍数缩放，夹在 4~160 nm，并落到预设的整数档位。"""
         try:
             factor = float(factor)
         except (TypeError, ValueError):
@@ -223,7 +237,7 @@ class Radar(object):
         if factor <= 0.0:
             return self.radius_nm
         r = self.radius_nm * factor
-        self.radius_nm = max(ZOOM_MIN_NM, min(ZOOM_MAX_NM, r))
+        self.radius_nm = snap_radius(r)
         return self.radius_nm
 
     def zoom_in(self):
@@ -236,10 +250,22 @@ class Radar(object):
         self.radius_nm = max(ZOOM_MIN_NM, min(ZOOM_MAX_NM, self.base_nm))
         return self.radius_nm
 
-    def _apply_wheel(self, ig):
-        """窗口被悬停时读滚轮：往上滚放大、往下滚缩小。读不到就当没滚。"""
+    def _apply_wheel(self, ig, rect=None):
+        """鼠标在雷达区域时读滚轮：往上滚放大、往下滚缩小。读不到就当没滚。
+
+        rect=(x, y, w, h) 是嵌入式雷达的栏位；不传时沿用独立窗口的整窗判定。
+        """
         try:
-            if not ig.is_window_hovered():
+            hovered = bool(ig.is_window_hovered())
+            if rect is not None:
+                try:
+                    mx, my = ig.get_io().mouse_pos
+                    x0, y0, aw, ah = rect
+                    hovered = (hovered and x0 <= float(mx) <= x0 + aw
+                               and y0 <= float(my) <= y0 + ah)
+                except Exception:
+                    pass
+            if not hovered:
                 return
             wheel = float(ig.get_io().mouse_wheel)
         except Exception:
@@ -350,9 +376,21 @@ class Radar(object):
             else:
                 self.zoom_reset()
 
-    def _body(self, d):
+    def draw_embedded(self, data):
+        """在调用方已经摆好的栏位里画雷达（不建窗口、不自己换行布局）。"""
+        self._body(data or {}, embedded=True)
+
+    def _body(self, d, embedded=False):
         ig = self.ig
-        self._apply_wheel(ig)
+        wheel_rect = None
+        if embedded:
+            try:
+                wx, wy = ig.get_cursor_screen_pos()
+                wav = ig.get_content_region_available()
+                wheel_rect = (float(wx), float(wy), float(wav[0]), float(wav[1]))
+            except Exception:
+                wheel_rect = None
+        self._apply_wheel(ig, wheel_rect)
         lat = d.get("lat")
         lon = d.get("lon")
         if lat is None or lon is None:
@@ -364,7 +402,8 @@ class Radar(object):
         step = ring_step(self.radius_nm, self.ring_nm)
 
         # 表头（用 ig.text 走正常布局，顺便把光标推下来，下面才是画布）
-        ig.text_colored("TRAFFIC RADAR  %.0f NM   N UP" % self.radius_nm, 0.62, 0.86, 1.0, 1.0)
+        ig.text_colored("TRAFFIC RADAR  radius %.0f NM   N UP" % self.radius_nm,
+                        0.62, 0.86, 1.0, 1.0)
         gate = sum(1 for f in flights if f.get("on_ground"))
         ig.text("%s  %s  AI %d (air %d / gnd %d)  rwy %d  %s"
                 % (d.get("airport") or "----", (d.get("level") or "").upper(),
@@ -421,9 +460,9 @@ class Radar(object):
                 ty = cy + sy * (r_px + 1.0) - 6.0
                 self._text(ig, dl, tx, ty, col["label"], txt)
 
-        # 跑道：两端点直接连线段。35 nm 尺度下一条 3.6 km 跑道只有十几像素——
+        # 跑道：两端点直接连线段。大半径下一条 3.6 km 跑道只有十几像素——
         # 看得出位置和大致朝向，看不清细节；这本来就是这个半径下的物理事实
-        # （跑道长度只占 130 km 直径的 2.8%）。想看清就把 [radar] radius_nm 改小。
+        # （跑道长度只占视场直径的很小一部分）。想看清就把 [radar] radius_nm 改小。
         for name, a, b in rwys:
             ax, ay = project(a[0], a[1], lat, lon)
             bx, by = project(b[0], b[1], lat, lon)
@@ -482,7 +521,7 @@ class Radar(object):
         self.drawn = drawn
         # 底部说明（用 draw list 写在画布下方，避免再动布局）
         self._text(ig, dl, x0, y0 + side + 2, col["dim"],
-                   "ring %g NM   span %g NM   wheel / - + = zoom   alt in ft   %d/%d labelled"
+                   "ring %g NM   radius %g NM   wheel / - + zoom   %d/%d labelled"
                    % (step, self.radius_nm, labelled, drawn))
 
     # ------------------------------------------------------------ 小工具

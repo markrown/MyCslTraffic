@@ -572,7 +572,9 @@ class TrafficManager(object):
         val = None
         if fn is not None:
             try:
-                td = ctmod.on_centerline(geom, ctmod.TOUCHDOWN_NM)
+                # 探针必须打在跑道内的接地点上：正的距离是入口外五边侧，
+                # 那里是草地/进近灯保护区，不是跑道道面。
+                td = ctmod.on_centerline(geom, -ctmod.TOUCHDOWN_NM)
                 val = fn(td[0], td[1])
             except Exception:
                 val = None
@@ -813,7 +815,7 @@ class TrafficManager(object):
         d0 = _d_now(f)
         if d0 < float(ctmod.TOUCHDOWN_NM) + 1.5 or d0 > float(ctmod.DESPAWN_NM) - 5.0:
             d0 = float(ctmod.FAF_NM)          # 池坐标不可用时退回老的五边入口
-        alt0 = ctmod.glide_alt_ft(geom["field_ft"], d0)
+        alt0 = ctmod.approach_alt_ft(geom["field_ft"], d0)
         # 高度不能往下瞬移：复飞后重新排进来的那架正处在几千英尺上，直接按剖面高度
         # 摆会"啪"地掉一千英尺。比剖面高就沿用它自己的高度，让 final_cr 用 2 600
         # ft/min 收敛回剖面（本来就是这么设计的）。
@@ -1760,7 +1762,11 @@ class TrafficManager(object):
         # ---- 五边后段：追着中心线前方 0.7 nm 的那个点飞（真机叫"切入五边"），
         #      横向偏差会随着接近跑道头自然收敛到 0，不做任何位置吸附/瞬移
         if st["mode"] == "final_cr":
-            d_now = ctmod.dist_to_thr(g, st["lat"], st["lon"])
+            # 带符号的沿跑道坐标：入口外（五边侧）为负，入口内为正。
+            # dist_to_thr 只有距离大小，入口内外都是正数；以前用它判断接地，
+            # 结果一过入口前 0.12 nm 就切 rollout，飞机被放到入口外接地。
+            along_nm = ctmod.along_runway_nm(g, st["lat"], st["lon"])
+            before_nm = -along_nm          # 五边一侧距入口还有多少 nm（入口内为负）
             # 横向还差得远时把瞄准点放远一点（切角约 30°），偏得少就贴着 0.7 nm 追，
             # 这样既不会"横着切过去"，也不会在最后 1 nm 里猛打方向
             side = abs(ctmod.lateral_nm(g, st["lat"], st["lon"]))
@@ -1771,15 +1777,19 @@ class TrafficManager(object):
                 self.log("[CYCLE] %s 五边偏出 %.1f nm，退回去重新进近" % (cs, side))
                 return st["lat"], st["lon"]
             lead_nm = min(4.0, max(0.7, side * 5.0))
-            aim = ctmod.on_centerline(g, max(0.0, d_now - lead_nm))
+            # 瞄准点取"当前位置前方 lead_nm"的中心线延长线点。到入口附近时
+            # before_nm - lead_nm 会是负数，正好落进跑道里：继续沿中线飞向
+            # 入口内的接地点，而不是在入口外就收油门压下去。
+            aim = ctmod.on_centerline(g, before_nm - lead_nm)
             want = ap.bearing_deg(st["lat"], st["lon"], aim[0], aim[1])
             st["heading"] = ctmod.turn_step(st["heading"], want, 3.0 * dt)
-            spd = 160.0 if d_now > 2.0 else 145.0
+            spd = 160.0 if before_nm > 2.0 else 145.0
             st["speed_kt"] = spd
             nlat, nlon, _dn = ctmod.advance(st["lat"], st["lon"], st["heading"], spd, dt)
             st["lat"], st["lon"] = nlat, nlon
-            d_now = ctmod.dist_to_thr(g, st["lat"], st["lon"])
-            st["dist_nm"] = d_now
+            along_nm = ctmod.along_runway_nm(g, st["lat"], st["lon"])
+            before_nm = -along_nm
+            st["dist_nm"] = max(0.0, before_nm)
             # 贴着 3° 剖面飞，但**不是直接赋值**：进场高度通常比剖面高一大截
             # （例如入口处 6800 ft vs 剖面 4170 ft），直接赋值会让飞机"往下一瞬移"，
             # 画面上就是一次很明显的掉高。这里按下降率追上去，几秒钟内收敛。
@@ -1789,26 +1799,24 @@ class TrafficManager(object):
             # 目标跟着抖，飞机就一会儿爬一会儿降，看上去就是"高度上下不断跳"。
             # 比剖面低的时候保持平飞，等剖面自己降下来，绝不往回爬。
             #
-            # 整体下移 TD_DROP_FT：3° 剖面在"接地点"（入口内 0.12 nm）本来还高 38 ft，
-            # 不下移就等于把飞机悬在道面以上 38 ft 突然换成"贴在道面上"——那 38 ft 是
-            # 接地帧位置跳变的来源之一（另一个来源是机场表标高比地景里的道面低）。
-            self._sink_alt(st, ctmod.glide_alt_ft(g["field_ft"], d_now) - ctmod.TD_DROP_FT,
+            # 3° 线以入口内 TOUCHDOWN_NM 处的接地点为基准：入口上空还有约 38 ft，
+            # 飞到接地点正好落到场高，既不会提前触地，也不会在接地那一帧往下跳。
+            self._sink_alt(st, ctmod.approach_alt_ft(g["field_ft"], before_nm),
                            DESCENT_FPM_CR / 60.0 * dt,
                            max_up_ft=0.0)
-            if d_now <= ctmod.TOUCHDOWN_NM:
-                st["lat"], st["lon"] = ctmod.on_centerline(g, ctmod.TOUCHDOWN_NM)
+            # 只有沿跑道方向真正飞到入口内 TOUCHDOWN_NM 处才接地。
+            # on_centerline 的负值才是"已过入口、在跑道上"。
+            if along_nm >= ctmod.TOUCHDOWN_NM:
+                st["lat"], st["lon"] = ctmod.on_centerline(g, -ctmod.TOUCHDOWN_NM)
                 st["mode"] = "rollout"
                 st["on_ground"] = True
-                # 接地点的高度就是道面标高：剖面已经整体下移过 TD_DROP_FT，这里把
-                # 最后那一帧的零头（跨过 0.12 nm 时才几英尺）钉到道面上，rollout
-                # 就不用再"收"一次。以前这里保留剖面上那 38 ft 等 rollout 慢慢收——
-                # rollout 的视觉位置是探针给的，那 38 ft 根本收不回来，只会在接地帧
-                # 变成一次"陷进跑道"。
+                # 接地点的高度就是道面标高：剖面在入口内接地点正好是场高，
+                # 这里把越过接地点那一帧的零头钉到道面上，避免再"收"一次。
                 st["alt_ft"] = float(g["field_ft"])
                 st["speed_kt"] = 138.0
-                # dist 从"距跑道头多少米"开始记（接地点在入口内约 222 m），
-                # 这样后面算"还剩多少跑道"、日志里报脱离位置都是跑道头口径
-                st["dist"] = -ctmod.TOUCHDOWN_NM * ctmod.NM_TO_M
+                # dist 记沿跑道、从入口起算的距离（入口内为正）：接地点在入口内
+                # 约 222 m，这样后面算"还剩多少跑道"、日志里报脱离位置都是同一口径。
+                st["dist"] = ctmod.TOUCHDOWN_NM * ctmod.NM_TO_M
                 self.log("[CYCLE] %s 在跑道 %s 接地（航向 %03.0f），开始减速滑跑"
                          % (cs, g["name"], st["heading"]))
             return st["lat"], st["lon"]
@@ -2426,10 +2434,14 @@ class TrafficManager(object):
         return float(local[0]), y, float(local[2])
 
     def _trail_snapshot(self, geom):
-        """拍一张"此刻谁在五边上、离跑道头多远"的快照：[(dist_nm, 呼号, 速度)]，按距离升序。
+        """拍一张"此刻谁在五边上、离接地点还有多远"的快照：[(dist_nm, 呼号, 速度)]，按距离升序。
 
         只收正在进近的（背景进近机 + 起降循环里还在五边/跑道上的进场机），复飞中的不算——
         它们已经在往上拉、要飞走了。这是"后机不许追上前机"的判据来源。
+
+        距离用 ``remaining_to_touchdown_nm``（带方向、一直朝接地点递减）：空中为正、
+        接地为 0、滑跑为负。不能用 ``dist_to_thr``——它过了入口会由小变大，飞机在
+        入口内飞向接地点那段会被误当成"越飞越远"，后机间隔少算约 0.24 NM。
 
         **落地后滑进机位的、停在机位上的不算**：它们的"距跑道头"是航站楼到跑道头的
         1~2 NM，混进这张表以后，五边上任何一架都会被判成"跟前机只剩 1~2 NM"，
@@ -2450,7 +2462,7 @@ class TrafficManager(object):
             if not p2 or p2[0] is None or p2[1] is None:
                 continue
             try:
-                rows.append((ctmod.dist_to_thr(geom, float(p2[0]), float(p2[1])),
+                rows.append((ctmod.remaining_to_touchdown_nm(geom, float(p2[0]), float(p2[1])),
                              cs, float(rec.get("live_spd") or f2.get("speed_kts") or 180.0)))
             except (TypeError, ValueError, KeyError):
                 continue
@@ -2463,7 +2475,8 @@ class TrafficManager(object):
             if s2.get("lat") is None or s2.get("lon") is None:
                 continue
             try:
-                rows.append((ctmod.dist_to_thr(geom, float(s2["lat"]), float(s2["lon"])),
+                rows.append((ctmod.remaining_to_touchdown_nm(
+                                 geom, float(s2["lat"]), float(s2["lon"])),
                              cs2, float(s2.get("speed_kt") or 180.0)))
             except (TypeError, ValueError, KeyError):
                 continue
@@ -2543,7 +2556,7 @@ class TrafficManager(object):
             if geom and st == "approach" and not rec.get("going_around"):
                 gap = None
                 try:
-                    d_me = ctmod.dist_to_thr(geom, lat, lon)
+                    d_me = ctmod.remaining_to_touchdown_nm(geom, lat, lon)
                     ahead = [t for t in trail if t[1] != cs and t[0] < d_me - 0.05]
                     if ahead:
                         gap = d_me - ahead[-1][0]
@@ -2593,9 +2606,12 @@ class TrafficManager(object):
             # 复飞中不许往下压，否则 1 800 fpm 的拉起会被剖面的下降覆盖掉。
             if geom and st == "approach" and not going_around:
                 try:
-                    tgt = ctmod.glide_alt_ft(
+                    # 背景进近机也按"入口内接地点"这条 3° 剖面下降，和起降循环
+                    # 接手时的剖面保持同一条线；dist_to_thr 隔着入口会失去内外
+                    # 方向，这里用带符号的沿跑道坐标。
+                    tgt = ctmod.approach_alt_ft(
                         float(geom.get("field_ft") or field_elev),
-                        ctmod.dist_to_thr(geom, lat, lon))
+                        -ctmod.along_runway_nm(geom, lat, lon))
                     if alt > tgt + 5.0 and not seg_close:
                         alt = max(tgt, alt - DESCENT_FPM_IN / 60.0 * dt)
                 except (TypeError, ValueError, KeyError):
@@ -3024,7 +3040,7 @@ class TrafficManager(object):
         return out
 
     def radar_items(self):
-        """雷达窗口用：在飞目标的实时位置 + 机头 + 高度/地面 + 状态 + 航线标签。
+        """嵌入雷达用：在飞目标的实时位置 + 机头 + 高度/地面 + 状态 + 航线标签。
 
         位置取 ``map_items()`` 的 ``rec["pos"]``（真正摆放实例的经纬度），
         滑行中的飞机才会在雷达上跟着动，而不是钉在机位上。

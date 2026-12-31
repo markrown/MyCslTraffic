@@ -8,7 +8,8 @@
 约定：
 - 水平距离一律 **海里 (nm)**，高度一律 **英尺 (ft)**，速度 **节 (kt)**。
 - "跑道端"（end）是 apt.dat 里那个带经纬度的入口点，``hdg`` 是从这个入口
-  沿跑道往另一头走的方位。落地就在这个点上接地，起飞也从这里开始滑跑。
+  沿跑道往另一头走的方位。落地在入口内 ``TOUCHDOWN_NM`` 的瞄准点接地，
+  起飞从入口开始滑跑。
 - 3° 下滑：6076 ft/nm × tan(3°) ≈ 318 ft/nm，这是真实 ILS 的标准梯度，
   不是拍脑袋的常数。
 """
@@ -22,12 +23,11 @@ NM_TO_M = 1852.0
 GLIDE_ANGLE_DEG = 3.0
 GLIDE_FT_PER_NM = 6076.0 * math.tan(math.radians(GLIDE_ANGLE_DEG))   # ≈ 318.3
 FAF_NM = 8.0             # 五边入口：跑道头外 8 nm（正好是 3° 下滑 2500 ft 的位置）
-TOUCHDOWN_NM = 0.12      # 接地点：入口内约 220 m（大机场的瞄准点区）
-# 接地点在 3° 剖面上"还剩下的高度"：0.12 nm × 318 ft/nm ≈ 38 ft。
-# 下滑剖面要整体下移这一个量，"接地点=道面"才成立。不下移的话 3° 剖面会从跑道头
-# 就开始入地，接地前那一瞬状态高度还在道面以上几十英尺，而落地后位置由地形探针
-# 按道面重算——真机上看到的就是"接地一瞬间陷进跑道里，随即被弹回来"。
-TD_DROP_FT = TOUCHDOWN_NM * GLIDE_FT_PER_NM
+TOUCHDOWN_NM = 0.12      # 接地点：入口内约 222 m（大机场的瞄准点区）
+# 3° 线穿过入口内接地点时，在跑道入口上空的高度：0.12 nm × 318 ft/nm ≈ 38 ft。
+# 这是标准的下滑剖面高度，不能再从整条剖面上减掉——减掉就等于让飞机在入口外
+# 提前压到道面，看着就是"还没到跑道就落地"。
+THR_CROSS_FT = TOUCHDOWN_NM * GLIDE_FT_PER_NM
 DESPAWN_NM = 40.0        # 离机场 40 nm 就销毁（用户定的边界）
 ROTATE_KT = 145.0        # 抬轮速度
 ROLLOUT_END_KT = 28.0    # 兜底：速度掉到这个值还没挑到脱离口，就按老办法找最近的口
@@ -89,8 +89,14 @@ def glide_alt_ft(field_ft, dist_nm):
 
 
 def approach_alt_ft(field_ft, dist_nm, cap_ft=None):
-    """进近剖面：3° 下滑，但不高于 cap_ft（池里给的进场高度）。"""
-    a = glide_alt_ft(field_ft, dist_nm)
+    """进近剖面：3° 线在入口内 ``TOUCHDOWN_NM`` 处与道面相交，但不高于 cap_ft。
+
+    ``dist_nm`` 是五边一侧距跑道头的距离：正值=还没到入口，负值=已过入口
+    （在跑道上）。所以入口上空还留 ``THR_CROSS_FT``（约 38 ft），到接地点
+    正好是场高，既不会提前触地，也不会在入口前被压到道面以下。
+    """
+    d = max(0.0, float(dist_nm) + TOUCHDOWN_NM)
+    a = glide_alt_ft(field_ft, d)
     if cap_ft is not None:
         a = min(a, float(cap_ft))
     return a
@@ -303,7 +309,7 @@ def faf_point(geom, faf_nm=FAF_NM):
 
 
 def on_centerline(geom, dist_nm):
-    """五边中心线上、距跑道头 dist_nm 的点（dist_nm 可以是负数 = 已过跑道头）。"""
+    """中心线上、距跑道头 dist_nm 的点（正=入口外五边侧，负=已过入口、在跑道上）。"""
     return ap.offset_position(geom["thr"][0], geom["thr"][1],
                               norm360(geom["hdg"] + 180.0), float(dist_nm))
 
@@ -319,6 +325,23 @@ def lateral_nm(geom, lat, lon):
     brg = ap.bearing_deg(geom["thr"][0], geom["thr"][1], float(lat), float(lon))
     off = angle_diff(norm360(geom["hdg"] + 180.0), brg)
     return d * math.sin(math.radians(off))
+
+
+def along_runway_nm(geom, lat, lon):
+    """某点在跑道方向上的带符号坐标（nm）：入口外为负，入口内沿前进方向为正。
+
+    和 ``dist_to_thr`` 的区别：后者只有距离大小，入口内外都是正数，不能用它
+    判断"什么时候已经飞进跑道"。接地判定、接地点自检必须用这个带符号坐标，
+    否则入口外 222 m 也会被当成入口内 222 m。
+    """
+    d = dist_to_thr(geom, lat, lon)
+    brg = ap.bearing_deg(geom["thr"][0], geom["thr"][1], float(lat), float(lon))
+    return d * math.cos(math.radians(angle_diff(geom["hdg"], brg)))
+
+
+def remaining_to_touchdown_nm(geom, lat, lon):
+    """沿跑道方向到入口内接地点的剩余距离（nm）：空中为正、接地为 0、滑跑为负。"""
+    return TOUCHDOWN_NM - along_runway_nm(geom, lat, lon)
 
 
 def lineup_ok(geom, heading):

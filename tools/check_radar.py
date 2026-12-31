@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""雷达窗口离线自检：投影/圈/跑道段/标注文字 + 一整帧绘制记账。
+"""嵌入时刻表页的雷达离线自检：投影/圈/跑道段/标注文字 + 一整帧绘制记账。
 
 为什么能离线测：``radar.py`` 的画面内容只依赖数学和 imgui 的 draw list 接口，
 这里用一个假 imgui + 假 draw list 把每一帧的圆/线/字都记下来，就能断言：
@@ -53,13 +53,14 @@ class FakeDrawList(object):
 
 class FakeIg(object):
     def __init__(self, avail=(440.0, 468.0), origin=(100.0, 100.0),
-                 hovered=False, wheel=0.0, clicks=()):
+                 hovered=False, wheel=0.0, clicks=(), mouse_pos=(0.0, 0.0)):
         self.dl = FakeDrawList()
         self.avail = avail
         self.origin = origin
         self.texts = []
         self.hovered = bool(hovered)
         self.wheel = float(wheel)
+        self.mouse_pos = mouse_pos
         self.clicks = list(clicks)          # 这一帧里"被按下"的按钮标签
         self.buttons = []
 
@@ -96,7 +97,7 @@ class FakeIg(object):
         return self.hovered
 
     def get_io(self):
-        return types.SimpleNamespace(mouse_wheel=self.wheel)
+        return types.SimpleNamespace(mouse_wheel=self.wheel, mouse_pos=self.mouse_pos)
 
 
 def make_radar(**kw):
@@ -254,34 +255,59 @@ chk(rd.ring_step(35.0, 5.0) == 5.0, "35 nm 应该 5 nm 一圈（7 圈）")
 chk(rd.ring_step(12.0, 5.0) == 2.0, "12 nm 应该自动降到 2 nm 一圈（6 圈），实际 %r" % rd.ring_step(12.0, 5.0))
 chk(rd.ring_step(8.0, 5.0) == 1.0, "8 nm 应该 1 nm 一圈（8 圈）")
 chk(rd.ring_step(120.0, 5.0) == 20.0, "120 nm 应该升到 20 nm 一圈（6 圈）")
-for r_nm in (4.0, 6.0, 12.0, 20.0, 35.0, 60.0, 120.0, 160.0):
-    n = len(rd.ring_list(r_nm, rd.ring_step(r_nm, 5.0)))
+chk(rd.ring_step(15.0, 5.0) == 2.5, "15 nm 应该选能整除的 2.5 nm 一圈（6 圈），实际 %r"
+    % rd.ring_step(15.0, 5.0))
+for r_nm in rd.RADIUS_LEVELS:
+    step_nm = rd.ring_step(r_nm, 5.0)
+    rings_nm = rd.ring_list(r_nm, step_nm)
+    n = len(rings_nm)
     chk(5 <= n <= 9, "半径 %g nm 的圈数是 %d，不在 5~9 之间（圈距没跟上）" % (r_nm, n))
-print("[9] 圈距自适应：35→5、12→2、8→1、120→20 nm，各半径圈数都在 5~9")
+    chk(abs(rings_nm[-1] - r_nm) < 1e-9, "半径 %g 的外圈必须正好是 %g" % (r_nm, r_nm))
+    chk(all(abs(r / step_nm - round(r / step_nm)) < 1e-6 for r in rings_nm),
+        "半径 %g 用 %g nm 圈距时每圈都应整除，实际 %r" % (r_nm, step_nm, rings_nm))
+print("[9] 圈距自适应：预设档位都整除，35→5、15→2.5、12→2、8→1、120→20 nm")
 
 # ------------------------------------------------------ 10) 滚轮 / 按钮缩放
 igz = FakeIg(hovered=True, wheel=1.0)             # 往上滚一格 = 放大一档
 radarz = make_radar(radius_nm=35.0, ring_nm=5.0)
 body(radarz, data, igz)
-chk(abs(radarz.radius_nm - 35.0 / rd.ZOOM_STEP) < 1e-6,
-    "滚轮上一格应该 35 → %.2f nm，实际 %.2f" % (35.0 / rd.ZOOM_STEP, radarz.radius_nm))
-chk(len(igz.dl.circles) == 6, "25.9 nm 下应该 6 圈（5/10/15/20/25 + 外圈），实际 %d"
+chk(abs(radarz.radius_nm - rd.snap_radius(35.0 / rd.ZOOM_STEP)) < 1e-6,
+    "滚轮上一格应该 35 → %.2f nm，实际 %.2f"
+    % (rd.snap_radius(35.0 / rd.ZOOM_STEP), radarz.radius_nm))
+chk(len(igz.dl.circles) == 5, "25 nm 下应该 5 圈（5/10/15/20/25），实际 %d"
     % len(igz.dl.circles))
-chk(any("span 25.9" in t[2] or "span 25.8" in t[2] for t in igz.dl.texts),
-    "底部说明应该写当前 span：%r" % [t[2] for t in igz.dl.texts if "span" in t[2]])
+chk(any("ring 5 NM" in t[2] and "radius 25 NM" in t[2] for t in igz.dl.texts),
+    "底部说明应该写当前 radius：%r" % [t[2] for t in igz.dl.texts if "radius" in t[2]])
 
 igz2 = FakeIg(hovered=True, wheel=-1.0)           # 往下滚 = 缩小
 radarz2 = make_radar(radius_nm=35.0, ring_nm=5.0)
 body(radarz2, data, igz2)
-chk(abs(radarz2.radius_nm - 35.0 * rd.ZOOM_STEP) < 1e-6,
-    "滚轮下一格应该 35 → %.2f nm，实际 %.2f" % (35.0 * rd.ZOOM_STEP, radarz2.radius_nm))
+chk(abs(radarz2.radius_nm - 50.0) < 1e-6,
+    "滚轮下一格应该 35 → 50 nm，实际 %.2f" % radarz2.radius_nm)
 
 igz3 = FakeIg(hovered=False, wheel=1.0)           # 鼠标不在窗口上不该缩放
 radarz3 = make_radar(radius_nm=35.0)
 body(radarz3, data, igz3)
 chk(radarz3.radius_nm == 35.0, "鼠标不在窗口上时滚轮不该改半径")
 
+# 嵌入时刻表页时，鼠标必须落在雷达右栏里才缩放；在左侧表格上滚轮不能动雷达
+ig_emb = FakeIg(hovered=True, wheel=1.0, mouse_pos=(120.0, 120.0))
+radar_emb = make_radar(radius_nm=35.0)
+radar_emb.ig = ig_emb
+radar_emb.draw_embedded(data)
+chk(abs(radar_emb.radius_nm - 25.0) < 1e-6,
+    "嵌入雷达：鼠标在右栏内滚轮应放大，实际 %.2f" % radar_emb.radius_nm)
+ig_emb_out = FakeIg(hovered=True, wheel=1.0, mouse_pos=(20.0, 20.0))
+radar_emb_out = make_radar(radius_nm=35.0)
+radar_emb_out.ig = ig_emb_out
+radar_emb_out.draw_embedded(data)
+chk(radar_emb_out.radius_nm == 35.0,
+    "嵌入雷达：鼠标在表格栏上滚轮不该缩放，实际 %.2f" % radar_emb_out.radius_nm)
+
 radar4 = make_radar(radius_nm=35.0)
+chk(rd.Radar().radius_nm == 20.0, "默认基准半径应为 20 nm")
+chk(rd.snap_radius(25.93) == 25.0 and rd.snap_radius(19.2) == 20.0,
+    "缩放结果应落到整数预设档位")
 chk(radar4.zoom(1000.0) == rd.ZOOM_MAX_NM, "放大到极限应该夹在 %g nm" % rd.ZOOM_MAX_NM)
 chk(radar4.zoom(0.0001) == rd.ZOOM_MIN_NM, "缩小到极限应该夹在 %g nm" % rd.ZOOM_MIN_NM)
 chk(radar4.zoom_reset() == 35.0, "复位应该回到配置里的 35 nm，实际 %r" % radar4.radius_nm)
@@ -291,7 +317,7 @@ chk(radar4.zoom(0) == radar4.radius_nm, "倍数 <=0 应该原样返回，不炸"
 igb = FakeIg(clicks=["+"])
 radarb = make_radar(radius_nm=35.0)
 body(radarb, data, igb)
-chk(abs(radarb.radius_nm - 35.0 / rd.ZOOM_STEP) < 1e-6,
+chk(abs(radarb.radius_nm - 25.0) < 1e-6,
     "按「+」应该放大一档，实际 %.2f" % radarb.radius_nm)
 chk(any(b.startswith("reset") for b in igb.buttons), "表头应该有一个复位按钮：%r" % igb.buttons)
 igb2 = FakeIg(clicks=["reset 35 NM"])

@@ -30,11 +30,12 @@ The English text below is only a repository introduction for international users
 - **每架知道自己从哪到哪**：池里每条航班都有一对机场码（`dep_icao` / `arr_icao`），进近就从起飞机场那个方向进场、离场朝目的地走；
   列表里地面那架显示的是「本场-下一站」（`ZUUU-ZULZ`），不会被读成在别的机场起飞；
   默认 14 个池已整体重生成、每条自带起讫（588 条）；自己改的池没填也没关系，按呼号确定性派生（同一呼号永远同一对），只算方位
-- **标签两套**：默认地图上是航班号+高度/滑行状态（XPLMMap 图层，不占槽位、不影响 TCAS）；
+- **标签两套**：默认地图上是纯黑飞机轮廓（随航向旋转）+ 航班号 + 高度/滑行状态（XPLMMap 图层，不占槽位、不影响 TCAS）；
   座舱 3D 标签是三行：起讫航线 / 航班号 / 机型+状态+距离。滑行状态区分 `DEP RWY 02L`（离港+实际跑道）与 `ARR GATE 105`（进港+停机位）
 - **可选 TCAS 注入**（默认关）：把 AI 飞机变成交通仪表认得的目标，只写 mode C / GND，不会给你下发避让指令
-- **雷达窗口**（默认不弹，菜单开）：以本机为中心、35 NM 方框，每 5 NM 一圈共 7 圈，跑道画成线段，
-  每个目标一个点 + 18 px 航向线 + 呼号/高度/航线，最多 20 个标签；**滚轮或按钮可缩放到 4–160 NM**，圈距自适应
+- **雷达与时刻表同页**：打开「进离港时刻表 + 雷达」后，左栏是班次表、右栏是以本机为中心的默认 20 NM 雷达画布，
+  自动每 2.5 NM 一圈共 8 圈，跑道画成线段，每个目标一个点 + 18 px 航向线 + 呼号/高度/航线，最多 20 个标签；
+  不再另开独立雷达窗口，**鼠标在右栏内滚轮或点按钮可缩放到 4–160 NM**，缩放落到整数预设档位、圈距自适应
 - **独立航班池编辑器**（Tkinter，双击 `启动编辑器.bat`）：不进游戏就能摆飞机、拖时间轴预览、随机填充、扫 CSL 索引
 - **可调**：`config.toml` 里档位、半径、打分权重、刷新间隔、地面配额全可改；菜单里一键「重新载入配置」
 - **默认不启动**：`[general] start_enabled = false`，进游戏先什么都不装，点菜单「启动 / 恢复全部效果」才动
@@ -42,7 +43,7 @@ The English text below is only a repository introduction for international users
 
 运行环境：**X-Plane 12 + XPPython3**，X-CSL 模型需自己装（插件只读取，不修改、不下载）。
 
-当前状态：v1.1.2（平行双跑道分开运行；滑行标签显示 DEP/ARR、实际跑道/停机位；座舱标签新增起讫航线行；离港按滑行道最短路走到跑道口；菜单分 4 组、面板重新分区）。五边 5 NM 间隔、起讫机场/航线、机坪推出滑出、实际起降循环等能力保持不变。
+当前状态：v1.1.3（修正接地点：飞机在跑道入口内约 222 m 的瞄准点接地，不再落到入口外；下滑剖面按入口内接地点重新对齐，道面标高探针也改到跑道内接地点；雷达已并入时刻表页，左栏班次表、右栏雷达同页显示，不再另开独立窗口；内置地图补上纯黑飞机轮廓图标并随航向旋转；雷达缩放改为整数档位、圈距优先整除半径、默认半径 20 nm）。平行双跑道分开运行；滑行标签显示 DEP/ARR、实际跑道/停机位；座舱标签起讫航线、离港最短路、菜单与面板分区等 v1.1.2 能力保持不变。
 各版本改了什么见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## Introduction (English)
@@ -66,14 +67,16 @@ is the whole asset base.
   (`dep_icao` / `arr_icao`) and arrivals appear on their origin's side of the field heading in, departures point at
   their destination. Existing pools need no rebuild — a pair is derived deterministically from the callsign
   (same callsign, same pair forever) purely for the bearing, without touching the files
-- **Two label layers**: callsign + altitude/taxi status on the default map (XPLMMap layer — no multiplayer
-  slots, no TCAS side effects) and three-line 3D cockpit tags: route / callsign / type+status+distance.
+- **Two label layers**: a pure-black aircraft icon rotated to its heading plus callsign + altitude/taxi status on the
+  default map (XPLMMap layer — no multiplayer slots, no TCAS side effects), and three-line 3D cockpit tags:
+  route / callsign / type+status+distance.
   Taxiing departures show `DEP RWY 02L`; arrivals show `ARR GATE 105`
 - **Optional TCAS injection** (off by default): feeds the AI aircraft to your traffic instruments as mode C / GND
   targets only — it will never command a resolution advisory
-- **Radar window** (off by default, opened from the menu): own ship centred, 35 NM canvas with a ring every 5 NM
-  (7 rings), runways drawn as segments, and each target as a dot + 18 px heading line + callsign/altitude/route
-  (up to 20 labels); **zoom 4–160 NM via wheel or buttons**, ring spacing adapts
+- **Radar and timetable on the same page**: open "进离港时刻表 + 雷达" and the left column is the timetable while
+  the right column is a 20 NM radar canvas by default centred on your own ship (2.5 NM rings, 8 rings), with runways as
+  segments and each target as a dot + 18 px heading line + callsign/altitude/route (up to 20 labels). There is no
+  separate radar window any more; **zoom 4–160 NM via wheel over the right column or buttons**, ring spacing adapts
 - **Standalone flight-pool editor** (Tkinter, `启动编辑器.bat`): place aircraft, scrub the clock for a preview,
   random-fill a pool, scan your CSL index — all without starting X-Plane
 - **Tunable**: levels, radii, scoring weights, refresh interval and ground quotas all live in `config.toml`,
@@ -93,7 +96,7 @@ Requirements: **X-Plane 12 + XPPython3**. The X-CSL models are yours to install 
 - 排序偏好：国内航司 > 离你更近 > 进近/离场优先 > 本地有 CSL 模型
 - X-CSL 自动扫描 + 机型/航司读取 + `manual_map.json` 人工兜底
 - 菜单按功能分成交通流量、窗口与显示、时刻表与工具、高级调整四组，切档位、重载配置、写状态日志都在对应组里
-- **默认地图（M 键）上给每架飞机标出航班号 + 高度/滑行状态**（XPLMMap 图层，不占机位、不影响 TCAS）
+- **默认地图（M 键）上给每架飞机画纯黑轮廓图标，并标出航班号 + 高度/滑行状态**（XPLMMap 图层，不占机位、不影响 TCAS）
 - **进离港时刻表**（面板「时刻表」页）：当日到场/离场班次、机型、**使用跑道**（按实时风选逆风端，
   落地只在主用跑道两端之间按风换端，起飞分到同向的平行第二跑道；没有合格第二跑道则回退单跑道）、状态；可翻页，可导出 CSV
 - **地面滑行**：倒车推出 → 贴滑行中心线边走边转滑出（ZUTF 无滑行道数据时静止）
@@ -210,7 +213,7 @@ CSL 用的是现有包，**没有移动它**：
 |---|---|
 | 顶层 | **启动 / 恢复全部效果**、**关闭全部效果（清空飞机）**：两项都幂等，清空/恢复飞机、面板、标签、雷达、TCAS 和绘制回调；加载后默认关闭，要用先点「启动 / 恢复全部效果」 |
 | 交通流量 | **低流量 (5 架) / 中流量 (15 架) / 高流量 (25 架) / 极高流量 (35 架)**：立即切档，下一轮刷新生效 |
-| 窗口与显示 | **交通面板显示 / 隐藏**、**进离港时刻表 打开**、**雷达窗口显示 / 隐藏**、**屏幕状态行显示 / 隐藏**、**地图航班标签显示 / 隐藏**、**座舱航班浮字显示 / 隐藏** |
+| 窗口与显示 | **交通面板显示 / 隐藏**、**进离港时刻表 + 雷达 打开**（左表右图同页）、**雷达（已并入时刻表页） 打开**、**屏幕状态行显示 / 隐藏**、**地图航班标签显示 / 隐藏**、**座舱航班浮字显示 / 隐藏** |
 | 时刻表与工具 | **导出当前机场时刻表 CSV**（存到 `logs\时刻表_<ICAO>_<日期>.csv`）、**飞机缓慢漂移 开/关**、**TCAS 交通目标 开/关**、**重新载入配置 / CSL 索引**（改完配置/池/CSL 不用重启）、**把当前状态写进日志** |
 | 高级调整 | **地面飞机抬高 5 ft / 降低 5 ft / 地面高度偏移归零**、**调试：把飞机挪到眼前** |
 
@@ -253,12 +256,12 @@ AI medium @ ZUUU (0.0 nm) | shown 15/15, ground 6, nearest 0.0 nm | farthest 9.6
 保证远区机位不会被近端抢占。实测双流站在滑行道旁、medium 档：远端三架分别在 265 / 554 / 830 m
 （`tools/check_gate_far.py`）。
 
-### 默认地图上的航班号标签
+### 默认地图上的飞机图标与航班号标签
 
-按 **M** 打开默认地图，每架 AI 飞机都标出航班号和高度或滑行状态（`CCA4101  3800 ft`、`CCA4102  DEP RWY 02L`、`CCA4101  ARR GATE 105`、静态停机 `GND`）。
+按 **M** 打开默认地图，每架 AI 飞机都会显示一个**纯黑飞机俯视轮廓**（机头按实际 `heading` 旋转），旁边标出航班号和高度或滑行状态（`CCA4101  3800 ft`、`CCA4102  DEP RWY 02L`、`CCA4101  ARR GATE 105`、静态停机 `GND`）。
 没看到字就去地图右上角的 **Layers** 里勾上 `MyCslTraffic 航班`（默认开）。
 
-走的是 `XPLMMap` 图层 API（`registerMapCreationHook` + `createMapLayer` + `mapProject` + `drawMapLabel`），
+走的是 `XPLMMap` 图层 API（`registerMapCreationHook` + `createMapLayer` + `mapProject` + `drawMapLabel` + `icon`/`drawMapIconFromSheet`），
 **不占 multiplayer 槽位、不写 dataref、不影响 TCAS**，所以 35 架全能标出来，关掉即消失。
 没走槽位路线的原因写在 `docs\使用说明_中文.md` 的 3.3 节：槽位只有 19 个、会和 swift/xPilot 抢、
 X-Plane 会额外渲染一个模型叠成两架、退出必须还原 override。
@@ -306,19 +309,20 @@ X 东 / Y 上 / Z 南；heading 真北顺时针；屏幕原点在**左下角**�
 `modeS_id` 每帧保持稳定（`crc32(航班号)` 低 24 位）。自检见 `tools/check_tcas.py`（10 组断言）
 与 `tools/precheck_install.py` 的 `[8.8]` 段。
 
-### 雷达窗口（`mytraffic/radar.py`）
+### 雷达（嵌入时刻表页，`mytraffic/radar.py`）
 
-菜单 `窗口与显示 → 雷达窗口 显示 / 隐藏`，**默认不弹**（`[radar] enable = false`），点了即时生效。
+菜单 `窗口与显示 → 进离港时刻表 + 雷达 打开`（旧的「雷达」入口也指向同一页）会打开**同一个宽版窗口**：
+左栏是时刻表，右栏是雷达；Traffic 页仍是原来的窄面板，切页时窗口尺寸自动切换，不再另开独立雷达窗口。
 
 ```
 ┌─ Traffic Radar ─────────────────────────┐
-│ ZUUU | medium | 17:30 | 15 tgt | 35 NM  │
-│            ┌─ 35 NM 方框，北在上 ─┐      │
+│ ZUUU | medium | 17:30 | 15 tgt | 20 NM  │
+│            ┌─ 20 NM 方框，北在上 ─┐      │
 │      N     │  ·  ·  ▬▬ 跑道线段   │      │
 │      ┆     │   CCA4105 →          │      │
 │   W ─┼─ E  │   DEP 12000           │      │
 │      ┆     │   ZUUU-ZBAA           │      │
-│      S     │   5/10/…/35 七圈       │      │
+│      S     │   2.5/5/…/20 八圈       │      │
 │            └──────────────────────┘      │
 │ own ship centred · wheel / - + = zoom     │
 └─────────────────────────────────────────┘
@@ -326,19 +330,22 @@ X 东 / Y 上 / Z 南；heading 真北顺时针；屏幕原点在**左下角**�
 
 - **圆心是本机**（`sim/flightmodel/position/latitude/longitude`），正北朝上，跟着你移动；
   读不到坐标就只写一行 `no own ship position`，不猜圆心。
-- 半径 35 NM 铺满半个画布（等距圆柱近似、按纬度取 cos 修正精度），**每 5 NM 一圈共 7 圈**（外圈加粗），
-  每圈标半径，配十字准线 + 每 10° 刻度（0/90/180/270 标 N/E/S/W）。
-- **可缩放**：鼠标悬停在窗口上滚轮放大/缩小（一格 1.35 倍），表头下方另有 `-` `+` `reset 35 NM` 三个按钮
-  （滚轮事件万一没传到 ImGui，按钮照样能缩）。范围夹在 **4–160 NM**；圈距自适应（35 NM→5、12 NM→2、
-  120 NM→20），任何半径都保持 5–9 圈；底部说明实时写 `ring / span`。`reset` 回到 `[radar] radius_nm`。
-- **跑道是线段**：端点来自 `data/runways.json`（apt.dat 端点经纬度），中点标跑道号；默认窗口下
-  画布半径约 208 px，3.6 km 跑道只有 11–12 px（跑道只占 130 km 直径的 2.8%，想看清就调小 `radius_nm`）。
+- **默认基准半径 20 NM** 铺满半个画布（等距圆柱近似、按纬度取 cos 修正精度），自动 **每 2.5 NM 一圈共 8 圈**
+  （外圈加粗），每圈标半径，配十字准线 + 每 10° 刻度（0/90/180/270 标 N/E/S/W）。
+- **可缩放**：鼠标悬停在雷达右栏内滚轮放大/缩小，每格落到相邻的整数预设档位
+  `4/5/8/10/15/20/25/35/50/70/100/160 NM`；表头下方另有 `-` `+` `reset 20 NM` 三个按钮
+  （滚轮事件万一没传到 ImGui，按钮照样能缩）。范围夹在 **4–160 NM**；圈距优先整除半径
+  （20 NM→2.5、35 NM→5、12 NM→2、120 NM→20），所有档位都保持 5–9 圈且外圈正好落在整数圈上；
+  底部说明实时写 `ring / radius`。`reset` 回到 `[radar] radius_nm`。
+- **跑道是线段**：端点来自 `data/runways.json`（apt.dat 端点经纬度），中点标跑道号；宽版右栏默认
+  画布半径约 240 px，3.6 km 跑道约二十多像素；想看清细节就调小 `radius_nm`。
 - **目标**：2.5 px 点 + 18 px 航向线 + 最多三行字（`呼号` / 地面滑行 `DEP RWY 02L 机型` 或 `ARR GATE 105 机型`（静态停机仍为 `GND 机型`）/ 空中 `APP 3500` / `航线`），
   按状态配色（地面黄 / 进近青 / 离场绿 / 飞越灰），最多 20 个标签，用 52×13 px 占位格防重叠。
 - 画面全部走 `ig.get_window_draw_list()` 自绘（不占 ImGui 布局），几何函数（`project`/`m_per_px`/`to_screen`/
   `ring_list`/`runway_segments`/`blip_lines`/`in_range`）与 X-Plane 无关，`tools/check_radar.py` 离线断言，
   包含"用假 imgui 记账跑一整帧"（7 圈、2 条跑道段、2 个目标、2 条航向线、42 NM 外那架没画）。
-- 缺 `imgui` / `xp_imgui` 时菜单会把开关退回 `false` 并只记一行日志，不每帧白试。
+- 缺 `imgui` / `xp_imgui` 时面板和雷达都不可用：时刻表自动退回屏幕文字版，雷达右栏显示提示，
+  不影响交通、标签和导出本身。
 
 ### 真正的起降循环（`mytraffic/circuit.py` + `traffic.py`）
 
@@ -350,7 +357,7 @@ X 东 / Y 上 / Z 南；heading 真北顺时针；屏幕原点在**左下角**�
 |---|---|---|
 | 交接 | **沿用这架当时的位置**：横向与机头对正五边、高度取 3° 剖面 | 池里的进近点本来就长在五边延长线上（5 NM 一架），所以这一步几乎是空操作：不瞬移、也不会压到别人身上 |
 | `final_cr` | 沿中心线 3° 下滑，追中心线前方 0.7–4 NM 的点 | 纯追踪，不做位置吸附；横向超 2 NM 退回 `final_in` 重进（正常不会触发）；按 ≤2600 ft/min 追 3° 剖面 |
-| `rollout` | 接地后沿中线减速，**盯着前方第一个够得着的"出口标线"**（跑道中线锚点 → 出口外端那条边，就是地景画在跑道上的出口标线） | 接地 138 kt，最后几十英尺按 900 ft/min 拉平；按"正好在标线起点减到标线上那个速度"反算减速率（1.6~4.2 kt/s，上限≈自动刹车 MED；30° 的快速脱离道 30 kt、90° 垂直联络道 15 kt）；只认**前掠**标线（apt.dat 里同一出口常同时有前后两条，后掠那条是给反方向落地用的）；出口只认挂在跑道上的（有一个贴着跑道中线的锚点节点），不会挑到第二条平行滑行道上去横穿草坪 |
+| `rollout` | 接地后沿中线减速，**盯着前方第一个够得着的"出口标线"**（跑道中线锚点 → 出口外端那条边，就是地景画在跑道上的出口标线） | 沿中心线飞到**跑道入口内约 222 m** 的瞄准点接地（138 kt）；按"正好在标线起点减到标线上那个速度"反算减速率（1.6~4.2 kt/s，上限≈自动刹车 MED；30° 的快速脱离道 30 kt、90° 垂直联络道 15 kt）；只认**前掠**标线（apt.dat 里同一出口常同时有前后两条，后掠那条是给反方向落地用的）；出口只认挂在跑道上的（有一个贴着跑道中线的锚点节点），不会挑到第二条平行滑行道上去横穿草坪 |
 | `vacate` | **顺着跑道上的出口标线拐出去**：先沿跑道走到标线起点，再压着标线走 | 转向 25°/s、6 kt/s 减速；第二段对着"标线上的前方一点"走（线跟随，不是对着外端节点追），转过来就压在标线上，过半以后离标线 ≤8 m；过了节点的最近点就从当前位置接 `taxi_in`，绝不在跑道上兜圈；**一脱离跑道就把跑道锁放开**，下一架可以马上用 |
 | `taxi_in` → `connect` → `park` | 从脱离点沿滑行道**最短路**一路滑到机位、停稳（Dijkstra，末点离机位只差几十米） | 落地机最多留 4 架（`_trim_parked`），多的按停稳先后移走；以前是"沿滑行道走 4 km 预算、剩下交给一条直线"，ZUUU 那条直线有 3.3 km、40% 的帧离滑行道 >30 m |
 | `push` → `taxi` → `lineup` → `takeoff` → `climb` | 推出、沿**纯滑行道最短路**滑到起飞跑道联络道入口、等待线、原地对正、滑跑抬轮、爬升 | 不再借用跑道中线边，不从跑道中段切入或进跑道掉头；145 kt 且跑够 700 m 抬轮；到 40 NM 销毁并拉黑 900 s |
@@ -369,7 +376,7 @@ X 东 / Y 上 / Z 南；heading 真北顺时针；屏幕原点在**左下角**�
   运行时两条兜底：间距缩到 5 NM 以内后机压速到**前机此刻在飞的速度**（不是池里的出生速度），
   缩到 3 NM 以内停止下降、平飞跟队；复飞门限 1.0 NM（留出前机滑跑脱离的时间，
   不然落地一架、后面排着队复飞）。实测（`tools/check_landing_gap.py`，ZUUU 极高 20 分钟）：
-  空中前后最小间隔 5.00 NM、相邻两架落地隔 129 秒（2.15 分钟）、0 架次复飞。
+  空中前后最小间隔 4.99 NM、相邻两架落地隔 132.5 秒（2.21 分钟）、0 架次复飞。
 - **为什么要沿用当前位置、而不是摆到固定的五边入口**：池里的进近点按五边延长线铺好了，
   硬塞到 8 NM 会正好压在那架身上（两架重叠），对已经在飞的飞机更等于倒着瞬移。
   以前那种"机场中心 + 随机方位 + 随机高度"的池子才需要补位：真机实测那架 `JYH0264`
@@ -386,7 +393,7 @@ X 东 / Y 上 / Z 南；heading 真北顺时针；屏幕原点在**左下角**�
   不会出现三架一起停同一个门。
 - 全部阶段每帧推进一次，进游戏日志里是 `[CYCLE]` 开头；
   `tools/check_circuit.py` 离线跑完整进近与离场，断言阶段齐全、五边最后 1.5 NM 横向 <30 m、
-  接地距入口 80–420 m、滑跑不冲尽头、离场 40 NM 销毁等。
+  接地在入口内 80–420 m（带符号坐标，入口外会判失败）、滑跑不冲尽头、离场 40 NM 销毁等。
 - 关掉：`[circuit] enable = false`；或把 `[traffic.taxi] enable = false`（两者共用一套状态机，一起停）。
 
 ### 游戏内交通面板（ImGui）
@@ -395,7 +402,7 @@ X 东 / Y 上 / Z 南；heading 真北顺时针；屏幕原点在**左下角**�
 
 ```
 ┌─ MyCslTraffic ─────────────────────────┐
-│ [* Traffic] [Timetable]                 │
+│ [* Traffic] [* Timetable & Radar]       │
 │ Airport: ZUUU    Local: 10:24           │
 │ Aircraft: 11 active / 15 limit          │
 │ CSL: 5303    Missing: 0                 │
@@ -414,7 +421,7 @@ X 东 / Y 上 / Z 南；heading 真北顺时针；屏幕原点在**左下角**�
 
 面板内文字是英文（ImGui 自带字体只有 ASCII，中文会变成方块）；菜单仍是中文。
 
-- 两个页签：`Traffic`（在飞清单）、`Timetable`（进离港时刻表）
+- 两个页签：`Traffic`（在飞清单）、`Timetable & Radar`（进离港时刻表 + 雷达）
 
 - 四个档位按钮**点一下就切**，当前档前面带 `*`
 - 航班列表按离你由近到远排，**国内航司那几行是黄字**

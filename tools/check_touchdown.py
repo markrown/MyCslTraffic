@@ -7,20 +7,21 @@
 * 空中（final_in / final_cr）：给经纬度 + 海拔（MSL），由 X-Plane 的 worldToLocal 换算；
 * 地面（rollout / vacate / taxi）：给地形探针返回的**局部坐标 y**，不做海拔换算。
 
-只要这两个数在接地点对不上，模型就会在换手那一帧跳一下。对不上的来源有两个：
+只要这两个数在接地点对不上，模型就会在换手那一帧跳一下。对不上的来源有：
 1. `airports.py` 里的机场标高是真实世界的值，而 X-Plane 地景画出来的道面可能高几十英尺
    （双流实测：机场表 1625 ft，探针 1670 ft 上下，差 45 ft）；
-2. 3° 剖面在"接地点"（入口内 0.12 nm）本来还高 38 ft，以前把它留给 rollout 去"收"，
-   而 rollout 的视觉位置是探针给的，那 38 ft 根本收不回来。
+2. 接地点/道面探针必须落在**入口内**的跑道上；`on_centerline` 的正距离是入口外，
+   负距离才是入口内，传错符号会把接地点和探针都摆到入口外草地上；
+3. 3° 剖面必须以入口内接地点为基准，不能把入口上空的约 38 ft 整体减掉。
 
 所以本用例模拟"地景比机场表高 45 ft"这种真实情况，钉住三件事：
 1. 道面实测标高被采用（geom["field_ft"] = 实测值，不是机场表的值）；
-2. 接地那一帧：状态高度（海拔）和道面（探针 y）落在同一条线上，差 < 0.6 m
+2. 道面探针打在入口内的接地点上；
+3. 接地那一帧：状态高度（海拔）和道面（探针 y）落在同一条线上，差 < 0.6 m
    （换手前那一帧还没接地，正常就差一英尺以内的下降量；出问题时的量级是 2 m 以上）；
-3. 接地高度不低于道面——低于道面就是"陷进跑道"。
+4. 接地高度不低于道面——低于道面就是"陷进跑道"。
 
-另外钉住两条不能坏的：
-4. 探针拿不到（没这接口 / 打空 / 给出离谱值）时，退回机场表标高，逻辑照常跑通。
+另外钉住：探针拿不到（没这接口 / 打空 / 给出离谱值）时，退回机场表标高，逻辑照常跑通。
 
 用法：python tools\\check_touchdown.py
 """
@@ -59,6 +60,7 @@ class FakeXp(object):
     def __init__(self, surface_ft):
         # surface_ft = None 表示"探针打空"（地景没加载 / 没命中）
         self.surface_ft = surface_ft
+        self.probes = []
 
     def read_wind(self):
         return 0.0, 0.0
@@ -79,6 +81,7 @@ class FakeXp(object):
 
     def probe_ground_msl_ft(self, lat, lon):
         # 离线投影里 worldToLocal(…, 0) 的 y 是 0，所以"局部 y / 0.3048"就是海拔
+        self.probes.append((lat, lon))
         if self.surface_ft is None:
             return None
         return float(self.surface_ft)
@@ -127,7 +130,8 @@ def step(mgr, cs, flight, clock, steps):
 
 def run_worst_case():
     """地景比机场表高 45 ft（双流真机就是这个量级）：接地帧必须落在道面上。"""
-    mgr, table, logs = make_manager(FakeXp(1625.0 + SURF_OFFSET_FT))
+    xp = FakeXp(1625.0 + SURF_OFFSET_FT)
+    mgr, table, logs = make_manager(xp)
     geom, how = mgr._runway_geom(ICAO)
     if not geom:
         problems.append("拿不到跑道几何（%s）" % how)
@@ -139,6 +143,16 @@ def run_worst_case():
                         % (geom["field_ft"], surf_ft, table_ft))
     if not any("[FIELD]" in s for s in logs):
         problems.append("换了标高却没留一行 [FIELD] 日志，真机上没法核对")
+    if not xp.probes:
+        problems.append("道面探针没有打到任何点")
+    else:
+        probe_m = ct.along_runway_nm(geom, xp.probes[0][0], xp.probes[0][1]) * ct.NM_TO_M
+        if probe_m <= 0.0 or abs(probe_m - ct.TOUCHDOWN_NM * ct.NM_TO_M) > 5.0:
+            problems.append("道面探针打在入口%s %.0f m（应在入口内约 %.0f m 的接地点）"
+                            % ("外" if probe_m < 0.0 else "内", abs(probe_m),
+                               ct.TOUCHDOWN_NM * ct.NM_TO_M))
+        else:
+            lines.append("道面探针：打在入口内 %.0f m 的接地点上" % probe_m)
 
     thr = geom["thr"]
     spawn = ap.offset_position(thr[0], thr[1], (geom["hdg"] + 180.0 - 35.0) % 360.0, 18.0)

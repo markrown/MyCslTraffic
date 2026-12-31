@@ -303,7 +303,8 @@ def run_arrival(cfg):
         problems.append("进近：没有走到 rollout")
         return
     first = ro[0]
-    td_m = ap.haversine_nm(thr[0], thr[1], first[0], first[1]) * ct.NM_TO_M
+    # 带符号的沿跑道坐标：正值才是入口内（直线距离分不出入口内外）
+    td_m = ct.along_runway_nm(geom, first[0], first[1]) * ct.NM_TO_M
     if abs(td_m - ct.TOUCHDOWN_NM * ct.NM_TO_M) > 2.0:
         problems.append("进近：接地点距入口 %.0f m（应约 222 m）" % td_m)
     if abs(first[5] - 138.0) > 0.5:
@@ -312,7 +313,7 @@ def run_arrival(cfg):
         problems.append("进近：没有走到 vacate")
         return
     ex = va[0]
-    ex_m = ap.haversine_nm(thr[0], thr[1], ex[0], ex[1]) * ct.NM_TO_M
+    ex_m = ct.along_runway_nm(geom, ex[0], ex[1]) * ct.NM_TO_M
     if abs(ex_m - 1800.0) > 2.0:
         problems.append("进近：脱离点距入口 %.0f m（应为 1800 m）" % ex_m)
     if abs(ex[5] - 30.0) > 0.5:

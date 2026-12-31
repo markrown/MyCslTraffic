@@ -127,6 +127,7 @@ def make_fake_xp():
     state["map_layer"] = None
     state["map_hooks"] = []
     state["map_labels"] = []
+    state["map_icons"] = []
     state["map_exists"] = True
 
     xp.MAP_USER_INTERFACE = "MAP_USER_INTERFACE"
@@ -148,7 +149,7 @@ def make_fake_xp():
                        icon=None, label=None, showToggle=1, name="", refCon=None):
         state["calls"].append("createMapLayer")
         state["map_layer"] = {"mapType": mapType, "layerType": layerType,
-                              "delete": delete, "draw": draw,
+                              "delete": delete, "draw": draw, "icon": icon,
                               "showToggle": showToggle, "name": name}
         return 7                      # 非 0 就是成功
 
@@ -163,8 +164,19 @@ def make_fake_xp():
     def drawMapLabel(layerID, text, x, y, orientation, rotationDegrees):
         state["map_labels"].append((layerID, text, round(x, 2), round(y, 2)))
 
+    def mapGetNorthHeading(projection, x, y):
+        return 0.0
+
+    def drawMapIconFromSheet(layerID, png, s, t, ds, dt, x, y,
+                             orientation, rotationDegrees, mapWidth):
+        state["map_icons"].append({
+            "layer": layerID, "png": png, "s": s, "t": t, "ds": ds, "dt": dt,
+            "x": x, "y": y, "orientation": orientation,
+            "rotation": rotationDegrees, "width": mapWidth,
+        })
+
     for fn in (registerMapCreationHook, mapExists, createMapLayer, destroyMapLayer,
-               mapProject, drawMapLabel):
+               mapProject, drawMapLabel, mapGetNorthHeading, drawMapIconFromSheet):
         setattr(xp, fn.__name__, fn)
 
     # ---- 数据读取
@@ -863,15 +875,15 @@ def main():
         state["menu_handler"](None, "hud")
         print("    模拟点菜单「座舱浮字」-> 开关=%s" % pi.hud.enabled)
         state["menu_handler"](None, "hud")
-        # 雷达窗口：这台机器没有 imgui 模块，点菜单只该留一行日志、退回去，不许抛异常，
-        # 也不许把开关留在 true（否则每次绘制回调都白试一遍）。
+        # 雷达已并入时刻表页：点旧「雷达」菜单应打开合并后的时刻表页；
+        # 这台机器没有 imgui 模块时退回屏幕文字，但状态不能抛异常。
         if "radar" not in keys:
-            problems.append("菜单里没有「雷达窗口」这一项")
+            problems.append("菜单里没有「雷达」入口")
         state["menu_handler"](None, "radar")
-        print("    模拟点菜单「雷达窗口」-> show_radar=%s（无 imgui 时应自动回落为关）"
-              % pi.show_radar)
-        if pi.show_radar:
-            problems.append("打不开 ImGui 窗口时 show_radar 不该保持 true")
+        print("    模拟点菜单「雷达（并入时刻表页）」-> sched_tab=%s，面板=%s"
+              % (pi.sched_tab, pi.show_panel))
+        if pi.sched_tab != "sched":
+            problems.append("雷达菜单没有打开时刻表页")
         dat = pi._radar_data()
         if not isinstance(dat, dict) or "flights" not in dat or "runways" not in dat:
             problems.append("_radar_data() 没有返回 flights / runways")
@@ -879,6 +891,13 @@ def main():
             print("    雷达数据：本场 %s，跑道线段 %d 条，在飞目标 %d 架"
                   % (dat.get("airport"), len(dat.get("runways") or []),
                      len(dat.get("flights") or [])))
+        # 上面的「雷达」菜单已把页面切到合并后的时刻表页；后面还要单独验
+        # Traffic 页的档位按钮，所以先切回 live。
+        pi.sched_tab = "live"
+        try:
+            pi.panel.set_mode("live")
+        except Exception:
+            pass
         # 绘制回调的注册条件：面板和状态行都关掉时，只要标签开着也必须注册，
         # 否则用户把面板一收，3D 里的航班号标签就全没了。
         keep_panel, keep_overlay, keep_hud = pi.show_panel, pi.show_overlay, pi.hud.enabled
@@ -1046,7 +1065,7 @@ def main():
         pi.show_panel = True
         pi._ensure_panel(force=True)
 
-    print("\n[8] 默认地图图层（每架飞机一个航班号标签）")
+    print("\n[8] 默认地图图层（每架飞机一个纯黑图标 + 航班号标签）")
     # 地图可能是在插件之后才打开，poll 负责补建
     pi.maplayer.poll()
     ml = state["map_layer"] or {}
@@ -1063,8 +1082,37 @@ def main():
         print("    画出标签 %d 个，前三个：%s" % (n_labels, label_texts[:3]))
     else:
         print("    !! 图层没有 draw 回调，地图上什么都不会画")
+    icon_calls = []
+    if ml.get("icon"):
+        # 现行 XPPython3 的 icon 回调签名：bounds 是 list，后面是 zoom / mapUnits /
+        # mapStyle / projection / refCon。
+        state["map_icons"].clear()
+        ml["icon"](pi.maplayer.layer_id, [0.0, 100.0, 100.0, 0.0],
+                   42.0, 1.25, 0, None, None)
+        icon_calls = list(state["map_icons"])
+        print("    画出图标 %d 个，首个：%s"
+              % (len(icon_calls), icon_calls[0] if icon_calls else None))
+    else:
+        print("    !! 图层没有 icon 回调，地图上只有文字")
     live = pi.mgr.map_items()
     print("    对照：当前在飞 %d 架" % len(live))
+    if len(icon_calls) != len(live):
+        problems.append("地图图标数量 %d 与在飞航班 %d 不一致"
+                        % (len(icon_calls), len(live)))
+    if not icon_calls:
+        problems.append("地图图层没有画出飞机图标")
+    else:
+        ic = icon_calls[0]
+        if not str(ic.get("png") or "").replace("\\", "/").endswith(
+                "/data/map_aircraft_black.png"):
+            problems.append("地图图标没有使用纯黑飞机 PNG：%r" % (ic.get("png"),))
+        if abs(float(ic.get("width") or 0.0) - 18.0 * 1.25) > 0.01:
+            problems.append("地图图标宽度没有按 mapUnits 缩放：%r" % (ic.get("width"),))
+        if int(ic.get("orientation") or 0) != 0:
+            problems.append("地图图标没有按地图方向旋转：orientation=%r"
+                            % (ic.get("orientation"),))
+        if not (0.0 <= float(ic.get("rotation") or 0.0) < 360.0):
+            problems.append("地图图标航向角不在 0~360：%r" % (ic.get("rotation"),))
 
     print("\n[8.5] 座舱视野浮字（飞机局部坐标 → 屏幕像素）")
     live = pi.mgr.map_items()
@@ -1281,7 +1329,7 @@ def main():
     if len(state["instances"]) != 0 or len(state["objects"]) != 0:
         problems.append("停止后没有清理干净")
     if len(action_keys) != 21:
-        problems.append("可点菜单项应为 21 个（含雷达窗口），实际 %d 个" % len(action_keys))
+        problems.append("可点菜单项应为 21 个（含并入时刻表页的雷达入口），实际 %d 个" % len(action_keys))
     for need in ("sched", "sched_export", "master_off", "master_on", "tcas", "radar"):
         if need not in keys:
             problems.append("菜单里缺 %s 项" % need)
@@ -1332,6 +1380,3 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-
-
-

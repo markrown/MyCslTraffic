@@ -44,6 +44,8 @@ class FakeIg(object):
         self.buttons = []
         self.click = click or ""
         self.same_lines = 0
+        self.columns_used = []
+        self.next_columns = 0
 
     def text(self, s):
         self.texts.append(str(s))
@@ -61,6 +63,12 @@ class FakeIg(object):
 
     def same_line(self, a=0.0, b=0.0):
         self.same_lines += 1
+
+    def columns(self, count=1, identifier=None, border=True):
+        self.columns_used.append(count)
+
+    def next_column(self):
+        self.next_columns += 1
 
     def set_next_window_position(self, *a):
         pass
@@ -116,6 +124,16 @@ def _panel(click=""):
     return p
 
 
+class DummyRadar(object):
+    """只记录有没有被嵌入调用；真正的画布由 check_radar.py 验证。"""
+    def __init__(self):
+        self.ok = True
+        self.calls = []
+
+    def draw_embedded(self, data):
+        self.calls.append(data)
+
+
 def main():
     print("[1] 时刻表页能画出来")
     p = _panel()
@@ -140,6 +158,30 @@ def main():
     check("国内航司行是高亮的（走 text_colored）",
           any("CSN" in t for t in txt))
     check("页脚有 上一页/下一页", "Prev" in p.ig.buttons and "Next" in p.ig.buttons, p.ig.buttons)
+    check("顶部时刻表按钮显示 Timetable & Radar",
+          any("Timetable & Radar" in b for b in p.ig.buttons), p.ig.buttons[:3])
+    check("时刻表页使用两栏布局（左表右雷达）",
+          p.ig.columns_used == [2, 1] and p.ig.next_columns == 1,
+          (p.ig.columns_used, p.ig.next_columns))
+
+    print("[1.5] 雷达嵌入同一页")
+    pr = _panel()
+    pr.radar = DummyRadar()
+    d_rad = _sched_data(0)
+    d_rad["radar"] = {"lat": 30.58, "lon": 103.95, "flights": [], "runways": []}
+    pr._body(d_rad, lambda lv: None, lambda: None, lambda: None, lambda w: None)
+    check("时刻表页把雷达数据传给嵌入雷达",
+          pr.radar.calls == [d_rad["radar"]], pr.radar.calls)
+    check("仍在时刻表页同一窗口内（两栏只切换一次）",
+          pr.ig.columns_used == [2, 1] and pr.ig.next_columns == 1,
+          (pr.ig.columns_used, pr.ig.next_columns))
+    pr.set_mode("sched")
+    wide = pr._geom
+    check("时刻表+雷达模式切到宽版窗口",
+          wide[2] - wide[0] > panelmod.COMPACT_GEOM[2] - panelmod.COMPACT_GEOM[0],
+          wide)
+    pr.set_mode("live")
+    check("切回 Traffic 页恢复原窄窗口", pr._geom == panelmod.COMPACT_GEOM, pr._geom)
 
     print("[2] 翻页按钮真的回调")
     got = []
@@ -192,4 +234,3 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
-

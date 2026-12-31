@@ -5,6 +5,73 @@
 
 ---
 
+## v1.1.3
+
+**修：着陆时飞机落在跑道入口外约 222 m 的草地上，而不是入口内的接地点。**
+
+根因不是风、模型或跑道数据，而是几何符号用反了：
+`circuit.on_centerline(geom, d)` 的约定是**正距离在入口外（五边侧）、负距离才
+已经过入口在跑道上**。`traffic._advance_cycle()` 的 `final_cr` 接地段和
+`traffic._field_surface_ft()` 的道面探针都传了正数 `TOUCHDOWN_NM`，于是：
+
+- 飞机在入口前 0.12 NM（约 222 m）就被切成 `rollout` 并放到入口外的位置；
+- `_field_surface_ft()` 探的也是入口外草地/进近灯保护区，不是跑道道面；
+- `dist_to_thr()` 只有距离大小、分不出入口内外，以前 `check_circuit` 与
+  `check_multi_runway` 又按"离入口的直线距离"量 222 m，入口外同样能通过自检，
+  所以问题一直被漏掉。
+
+本版修正：
+
+- **接地判定改用带符号沿跑道坐标。** 新增 `circuit.along_runway_nm()`：入口外为负、
+  入口内为正。`final_cr` 只在真正飞到入口内 `TOUCHDOWN_NM`（约 222 m）后切
+  `rollout`，接地点取 `on_centerline(g, -TOUCHDOWN_NM)`；进近瞄准点也在过入口后
+  继续指向跑道里面，不再在入口外压下去。
+- **进近剖面按入口内接地点重新对齐。** `circuit.approach_alt_ft()` 改为 3° 线在
+  入口内约 222 m 处与道面相交，跑道入口上空保留约 38 ft（`THR_CROSS_FT`）；
+  不再把整条剖面错误下移 38 ft。交接、`final_cr`、背景进近机共用同一条剖面。
+- **道面标高探针改到入口内接地点。** `_field_surface_ft()` 改为
+  `on_centerline(geom, -TOUCHDOWN_NM)`，量的是真实跑道道面，不再量入口外草地。
+- **滑跑里程口径同步。** `rollout` 的 `dist` 从入口内 +222 m 起算（入口为 0、
+  沿跑道前进为正），这样"还剩多少跑道"、脱离口位置日志和实际几何一致；
+  ZUUU 02R 仍为入口内 222 m 接地、入口内 1800 m 以 30 kt 脱离。
+- **前后机间隔快照改用"距接地点的剩余距离"。** 新增
+  `circuit.remaining_to_touchdown_nm()`（空中为正、接地为 0、滑跑为负），
+  `_trail_snapshot()` 和 `tick_air()` 的压速判定不再用入口内外会掉头的
+  `dist_to_thr()`；否则飞机在入口内飞向接地点那 0.12 NM 会被误判成"越飞越远"，
+  后机间隔少算约 0.24 NM。`check_landing_gap.py` 复测：空中最小 **4.99 NM**、
+  相邻落地 **132.5 秒（2.21 分钟）**、0 复飞。
+- **回归自检补上入口内外方向。** `check_circuit.py`、`check_multi_runway.py`
+  改用 `along_runway_nm()` 的正负与数值判断接地点/滑跑/脱离，入口外 222 m 现在
+  会直接 FAIL；`check_touchdown.py` 额外断言道面探针打在入口内接地点；
+  `check_air.py` 仍覆盖背景进近、间隔与复飞。
+- **界面：雷达并入时刻表页，同页并排显示。** 「进离港时刻表」页升级为宽版两栏：
+  左栏是原来的班次表/翻页，右栏直接嵌入雷达画布（本机为中心、35 nm、缩放按钮与
+  滚轮都在同一页）；不再另开独立雷达窗口。`panel.set_mode()` 在 Traffic 页与
+  时刻表页之间自动切窄/宽窗口，`PI_MyCslTraffic._panel_data()` 为时刻表页每帧带上
+  雷达数据；旧的「雷达」菜单入口改为打开这一合并页。`[radar]` 的 `enable`、
+  `width`、`height` 旧键不再使用。`check_panel_sched.py` 增加两栏/雷达数据/窗口
+  宽度断言，`check_radar.py` 增加嵌入模式下"只在右栏滚轮才缩放"断言。
+- **内置地图：给 AI 飞机补上纯黑轮廓图标。** `maplayer.py` 的 XPLMMap 图层除了
+  原有文字标签，新增 `icon` 回调和 `drawMapIconFromSheet()`：每架 AI 飞机在
+  `lat/lon` 处画一个透明底纯黑俯视轮廓（`data/map_aircraft_black.png`），用
+  `heading + mapGetNorthHeading()` 按真实航向旋转，图标宽度随地图 `mapUnits`
+  保持屏幕大小一致。文字标签原样保留；地图图层开关同时控制图标与文字。
+  `precheck_install.py` 的假地图 API 同步增加 `icon`/`drawMapIconFromSheet` 断言。
+- **面板按钮文案：** 顶部 `Timetable` 页签改名为 **`Timetable & Radar`**（英文），
+  按钮宽度同步加宽，激活时显示 `* Timetable & Radar`。
+- **雷达刻度观感微调：** 缩放不再按 1.35 倍产生 25.9/19.2 这种零碎半径，而是落到整数预设
+  `4/5/8/10/15/20/25/35/50/70/100/160 nm`（`radar.RADIUS_LEVELS` / `snap_radius`）；
+  `ring_step()` 改为优先选能整除半径的圈距，保证外圈正好落在整圈上；底部和表头把 `span`
+  改为明确的 `radius`。默认基准半径 `35.0 → 20.0 nm`（配置模板与代码默认同步），
+  默认 20 nm 自动取 2.5 nm 一圈共 8 圈。`check_radar.py` 更新为非整数缩放断言和
+  "每个预设档位都整除"的圈距断言。
+
+离线回归：`selftest.py` 与全部 `check_*.py` 通过；ZUUU 实测接地点距入口
+**入口内 222 m**、接地 138 kt、接地帧与道面差约 0.13 m、脱离点入口内 1800 m、
+全程离出口标线 ≤3 m。航班池与跑道/滑行道/机位数据未改动。
+
+---
+
 ## v1.1.2
 
 **DeepSeek V4.1 Flash 加入支持**：本版在 DeepSeek V4.1 Flash 协助下完成平行双跑道、

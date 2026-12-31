@@ -13,7 +13,7 @@
 | | |
 |---|---|
 | Name | MyCslTraffic (local flight-pool AI traffic) |
-| Version | v1.1.2 |
+| Version | v1.1.3 |
 | Requires | X-Plane 12 + XPPython3 |
 | Operation | **Fully offline** — no network access, no ADS-B, no outbound requests of any kind |
 | Model source | The X-CSL package already installed on this machine (X-CSL mapping) |
@@ -208,7 +208,7 @@ No menus to open — a panel appears in the top-left corner:
 
 ```
 +-- MyCslTraffic | AI Traffic --------------+
-| [* Traffic] [Timetable]                    |
+| [* Traffic] [* Timetable & Radar]          |
 | Airport: ZUUU    Local: 10:24              |
 | Aircraft: 11 active / 15 limit             |
 | CSL: 5303    Missing: 0                    |
@@ -295,7 +295,7 @@ Menu bar `MyCslTraffic`:
 |---|---|
 | Top level | **启动 / 恢复全部效果**, **关闭全部效果（清空飞机）**: see 3.1.1; both are idempotent |
 | 交通流量 (Traffic level) | Low / Medium / High / Ultra: switch level; identical to the panel buttons |
-| 窗口与显示 (Windows & labels) | Traffic panel, timetable, radar window, screen status line, map labels, cockpit labels — each show/hide |
+| 窗口与显示 (Windows & labels) | Traffic panel, timetable + radar (same page), radar (already inside the timetable page), screen status line, map labels, cockpit labels |
 | 时刻表与工具 (Timetable & tools) | Export timetable CSV, slow drift on/off, TCAS targets on/off, reload config / CSL index (**no restart needed**), write current status to log |
 | 高级调整 (Advanced) | Ground aircraft +5 ft / -5 ft / reset offset, debug: move aircraft in front of you |
 
@@ -308,9 +308,10 @@ AI medium @ ZUUU (0.0 nm) | shown 15/15, ground 6, nearest 0.0 nm | farthest 9.6
 "on ground 6" means six of those aircraft are parked on real apron stands at the airport,
 so you can confirm at a glance out of the window that the AI traffic is genuinely running.
 
-### 3.3 Flight labels on the built-in map
+### 3.3 Aircraft icons and flight labels on the built-in map
 
-Press **M** to open X-Plane's Local Map. Every AI aircraft is labelled with its **callsign and altitude**:
+Press **M** to open X-Plane's Local Map. Every AI aircraft now gets a **pure-black aircraft outline** rotated to its
+actual heading, plus its **callsign and altitude / taxi status**:
 
 ```
 CCA4101  3800 ft
@@ -389,7 +390,7 @@ degrees clockwise from true north; the screen origin is the **bottom-left** corn
 
 ### 3.4.1 Arrival / departure timetable (with runway in use)
 
-Open it from the panel's **Timetable** tab, or `窗口与显示 → 进离港时刻表 打开`.
+Open it from the panel's **Timetable & Radar** tab, or `窗口与显示 → 进离港时刻表 + 雷达 打开`.
 
 The header carries the airport, the date, the number of movements, the current wind and the two runways:
 
@@ -512,20 +513,21 @@ inside the draw callback, not the 0.5 s refresh); a target must use exactly one 
 **or** `position/x|y|z`, never both); and each aircraft needs the same `modeS_id` every frame (here the low 24 bits
 of `crc32(callsign)`).
 
-### 3.4.4 Radar window: everything within 35 NM on one screen
+### 3.4.4 Radar and timetable on one page (20 NM default, zoom 4–160 NM)
 
-Menu `雷达窗口：显示/隐藏（本机为中心，35 NM 同心圆）`. It opens instantly — no restart, no config reload.
-The window is a separate, draggable ImGui window (first open places it on the right edge).
+Menu `窗口与显示 → 进离港时刻表 + 雷达 打开` (the old radar entry opens the same page) opens **one wide ImGui window**:
+the left column is the timetable with paging, and the right column embeds the radar canvas — no restart, no config
+reload. There is no separate radar window any more; switching back to the Traffic tab restores the original narrow panel.
 
 **How to read it:**
 
 - **The centre is always your own ship**, north up. It is a radar screen that travels with you, not an airport diagram.
-- A 35 NM radius fills half the canvas, with **one ring every 5 NM** (5/10/…/35, 7 rings, outer one thickened).
-  Each ring carries its radius, and 0/90/180/270 are marked N/E/S/W with a crosshair and 10° ticks.
+- The default radius is 20 NM, filling half the canvas, with **one ring every 2.5 NM** (2.5/5/…/20, 8 rings,
+  outer one thickened). Each ring carries its radius, and 0/90/180/270 are marked N/E/S/W with a crosshair and 10° ticks.
 - **Runways are line segments** built from the apt.dat runway endpoints (`data/runways.json`), each labelled
-  with its designator (`02R`). With the default window the canvas radius is about 208 px, so a 3.6 km runway is
-  only **11–12 px**: you can see where it is and roughly which way it runs, not the detail. That is geometry,
-  not a bug — a runway is 2.8% of the 130 km diameter. Lower `radius_nm` (say `12`) to zoom in.
+  with its designator (`02R`). At the default 20 NM the canvas radius is about 240 px, so a 3.6 km runway is about
+  two dozen pixels: you can see where it is and roughly which way it runs. Lower `radius_nm` (say `12`) or zoom in
+  with the wheel for more detail.
 - **Every target** gets a dot, an 18 px **heading line** (pointing where the aircraft is going) and its callsign,
   coloured by state: ground yellow, arrival cyan, departure green, overflight grey.
 - **Flight info** next to the dot, up to three lines: `callsign` / `state + altitude` / `route`.
@@ -535,35 +537,35 @@ The window is a separate, draggable ImGui window (first open places it on the ri
 - At most 20 targets get text (more turns into mush). If your own position cannot be read, the canvas shows
   a single `no own ship position` line instead of guessing a centre.
 
-**Zooming (new in this build):**
+**Zooming:**
 
-- **Mouse wheel** while the pointer is over the radar window: wheel up zooms in, wheel down zooms out,
-  one notch = 1.35x.
-- **Buttons** under the header: `-`, `+` and `reset 35 NM`. `reset` returns to `[radar] radius_nm`
-  (the configured base, 35 by default). If your XPPython3 build does not forward wheel events to ImGui,
+- **Mouse wheel** while the pointer is over the radar's right column: wheel up zooms in, wheel down zooms out.
+  Each notch moves to the adjacent integer preset radius
+  `4/5/8/10/15/20/25/35/50/70/100/160 NM`, so you no longer see odd values such as 25.9 or 19.2.
+  Scrolling over the timetable on the left does not zoom the radar.
+- **Buttons** under the header: `-`, `+` and `reset 20 NM`. `reset` returns to `[radar] radius_nm`
+  (the configured base, 20 by default). If your XPPython3 build does not forward wheel events to ImGui,
   the buttons do exactly the same thing.
 - Range is clamped to **4–160 NM**: closer and the runways cover the whole screen, farther and it is all rings.
-- **Ring spacing adapts**: 5 NM rings at 35 NM (7 rings), 2 NM at 12 NM (6 rings), 20 NM at 120 NM (6 rings).
-  Any radius keeps 5–9 rings, so you never end up with two lonely circles or a solid mass of them.
+- **Ring spacing adapts and prefers a divisor of the radius**: 2.5 NM rings at the default 20 NM (8 rings),
+  5 NM at 35 NM (7 rings), 2 NM at 12 NM (6 rings), 20 NM at 120 NM (6 rings). Every preset keeps 5–9 rings,
+  and the outer ring lands exactly on the radius instead of an "14, 15" half-step.
 - The footer line always states the current view:
-  `ring 2 NM  span 12 NM  wheel / - + = zoom  alt in ft  18/15 labelled`.
+  `ring 2.5 NM  radius 20 NM  wheel / - + zoom  18/15 labelled`.
 
 `[radar]` configuration (reload with the menu item after editing):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `enable` | `false` | Open the window automatically on start (off by default; use the menu) |
-| `radius_nm` | `35.0` | Canvas radius in NM — this is also the outer ring and the zoom "reset" value |
-| `ring_nm` | `5.0` | Ring spacing in NM; used as-is around 30–48 NM, otherwise recomputed to keep 5–9 rings |
-| `width` / `height` | `440` / `500` | Window size in XP pixels |
+| `radius_nm` | `20.0` | Canvas radius in NM — this is also the outer ring and the zoom "reset" value |
+| `ring_nm` | `5.0` | Desired ring spacing in NM; recomputed to keep 5–9 rings and prefer a spacing that divides the radius |
 | `heading_line` | `true` | Off: dots and text only |
 | `show_route` | `true` | Off: drop the route line, keep callsign + altitude |
 | `max_labels` | `20` | How many targets get text |
 
-**If the window will not open:** a log line
-`[RADAR] 拿不到 xp_imgui（多半缺 PyOpenGL），雷达窗口不可用` means this XPPython3 install lacks
-`xp_imgui` (the panel would fail the same way). The menu then reverts the toggle and logs once; labels,
-the status line and the timetable keep working, because the radar is draw-only and never touches the traffic itself.
+**If the panel or radar is unavailable:** when this XPPython3 install lacks `imgui` or `xp_imgui` (the log says so),
+the panel and the embedded radar cannot be drawn; the timetable falls back to screen text and the radar column shows
+an unavailable notice. Labels, the status line, CSV export and the traffic itself keep working — the radar is draw-only.
 
 ### 3.4.5 Aircraft really take off and land now (they vanish 40 NM out)
 
@@ -576,7 +578,7 @@ The arriving one (an `approach` flight from the pool, the one closest to the thr
 |---|---|
 | Handover | **Keeps the aircraft's current position** on the extended centreline (nose and lateral offset corrected, altitude on the 3° path). Nothing teleports. Pool approach points already sit on that line |
 | `final_cr` | 3° descent along the centreline, chasing a point 0.7–4 NM ahead |
-| `rollout` | Touchdown at 138 kt (last few dozen feet are a gentle flare), decelerates along the centreline with speed brakes out, and **aims at the first reachable exit marking** (the edge from a runway-centreline anchor node out to the exit end - the line painted on the runway in the scenery). Only forward-swept markings qualify (apt.dat often also contains a backward-swept edge for the opposite landing direction), and only exits attached to the runway, so it never cuts across the grass to the second parallel taxiway. Braking is computed so it reaches the marking speed exactly at the start of the marking: 30 kt on a 30° rapid exit, 15 kt on a 90° connector |
+| `rollout` | Flies down the centreline to touch down at 138 kt about 222 m inside the runway threshold, then decelerates along the centreline with speed brakes out, and **aims at the first reachable exit marking** (the edge from a runway-centreline anchor node out to the exit end - the line painted on the runway in the scenery). Only forward-swept markings qualify (apt.dat often also contains a backward-swept edge for the opposite landing direction), and only exits attached to the runway, so it never cuts across the grass to the second parallel taxiway. Braking is computed so it reaches the marking speed exactly at the start of the marking: 30 kt on a 30° rapid exit, 15 kt on a 90° connector |
 | `vacate` | Rolls along the runway to the start of the marking, then **tracks the exit marking itself** (25°/s turn rate, line-following); past the halfway point it stays within 8 m of the marking. The runway lock is released on exit |
 | `taxi_in` → `park` | Follows the real taxi centreline to its assigned stand and stops |
 
@@ -602,7 +604,7 @@ The arriving one (an `approach` flight from the pool, the one closest to the thr
 > ahead is *actually flying* (not the spawn speed from the pool), and inside 3 NM it stops
 > descending and flies level. When the landing aircraft slows down on the runway, the follower no
 > longer closes in on it. Measured offline (`tools/check_landing_gap.py`, ZUUU, Ultra, 20 minutes):
-> 5.00 NM minimum spacing in the air, landings 2.15 minutes apart, zero go-arounds.
+> 4.99 NM minimum spacing in the air, landings 2.21 minutes apart, zero go-arounds.
 >
 > Gear, flaps and lights follow the **height above the field** (`alt_ft − field elevation`):
 > clean above 3000 ft AGL on approach, gear down below it; on departure the gear comes up
@@ -1117,7 +1119,7 @@ python tools\check_real_csl.py    :: scan the real CSL package and report
 python tools\check_pool_match.py  :: verify all 596 flights' liveries one by one
 python tools\check_levels.py      :: 14 airports x 4 levels: totals and how many are on the ground
 python tools\check_hud.py         :: cockpit-label projection geometry (20 assertions; a flipped axis fails here)
-python tools\check_radar.py       :: radar window: projection / rings / runway segments / labels + one full drawn frame (16 assertions)
+python tools\check_radar.py       :: embedded radar: projection / rings / runway segments / labels + full frame + right-column wheel gating
 python tools\precheck_install.py  :: end-to-end precheck of the installed plugin, panel + map labels + cockpit labels + radar toggle included
 ```
 
@@ -1157,8 +1159,8 @@ To rebuild all pools in bulk: edit `POOLS` in `tools\seed_pools.py` and run it
 
 **Included:** automatic pool switching by airport, four traffic levels, guaranteed 5 aircraft,
 mainland-first ranking, automatic X-CSL scanning and matching, in-sim panel, screen status line,
-flight-pool editor, offline self-checks, origin/destination per flight, the radar window
-(own ship centred, 35 NM, runway segments plus target dots / heading lines / flight info), and
+flight-pool editor, offline self-checks, origin/destination per flight, the radar embedded in the timetable page
+(own ship centred, 20 NM default, zoomable 4–160 NM, runway segments plus target dots / heading lines / flight info), and
 **real take-offs and landings** (3° final, touchdown, landing roll, vacating, taxi to stand;
 pushback, taxi, line-up, rotate at 145 kt, climb, despawn 40 NM out).
 

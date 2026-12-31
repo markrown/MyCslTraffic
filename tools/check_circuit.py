@@ -128,7 +128,7 @@ def run_arrival(cfg):
     lat0 = abs(ct.lateral_nm(geom, st0.get("lat"), st0.get("lon")))
     d0 = ct.dist_to_thr(geom, st0.get("lat"), st0.get("lon")) if st0 else 999.0
     d_spawn = ct.dist_to_thr(geom, spawn[0], spawn[1])
-    alt_ok = abs(float(st0.get("alt_ft") or 0.0) - ct.glide_alt_ft(geom["field_ft"], d0))
+    alt_ok = abs(float(st0.get("alt_ft") or 0.0) - ct.approach_alt_ft(geom["field_ft"], d0))
     hdg0 = abs(ct.angle_diff(geom["hdg"], float(st0.get("heading") or 0.0)))
     if lat0 > 0.05:
         problems.append("进近：交接口横向偏出中心线 %.3f nm（应 0）" % lat0)
@@ -180,11 +180,13 @@ def run_arrival(cfg):
         if hdg_err > 3.0:
             problems.append("进近：五边末段航向与跑道差 %.1f°（限 3°）" % hdg_err)
 
-    # 3) 接地点：在入口内 220 m 左右
+    # 3) 接地点：在入口内 220 m 左右。必须用带符号的沿跑道坐标量：
+    #    以前用"离入口的直线距离"，入口外 222 m 和入口内 222 m 都是 222，
+    #    结果飞机落在跑道外也照样通过自检。
     ro = [t for t in traj if t[3] == "rollout"]
     if ro:
         first = ro[0]
-        d_m = ap.haversine_nm(geom["thr"][0], geom["thr"][1], first[0], first[1]) * ct.NM_TO_M
+        d_m = ct.along_runway_nm(geom, first[0], first[1]) * ct.NM_TO_M
         if not (80.0 <= d_m <= 420.0):
             problems.append("进近：接地点距跑道入口 %.0f m（应 80~420 m，即入口内侧）" % d_m)
         if abs(first[4] - geom["field_ft"]) > 60.0:
@@ -196,7 +198,10 @@ def run_arrival(cfg):
             problems.append("进近：滑跑速度不是单调下降")
         worst_run = 0.0
         for (la, lo, _h, _m, _alt, _s) in ro:
-            d = ap.haversine_nm(geom["thr"][0], geom["thr"][1], la, lo) * ct.NM_TO_M
+            d = ct.along_runway_nm(geom, la, lo) * ct.NM_TO_M
+            if d < -5.0:
+                problems.append("进近：滑跑时退到了跑道入口外 %.0f m" % (-d))
+                break
             worst_run = max(worst_run, d)
             worst_lat = abs(ct.lateral_nm(geom, la, lo)) * ct.NM_TO_M
             if worst_lat > 60.0:

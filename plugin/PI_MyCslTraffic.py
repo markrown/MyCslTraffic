@@ -143,12 +143,12 @@ class PythonInterface(object):
         except Exception:
             self.log("[MAP] 初始化异常:\n%s" % traceback.format_exc())
 
-        # 雷达窗口：以本机为中心、35 nm 同心圆 + 跑道线段 + 目标点/航向线/航班信息。
-        # 和面板同一套 xp_imgui 窗口骨架，但画布是自绘的 draw list（不占文字布局）。
+        # 雷达：以本机为中心（默认 20 nm，可缩放 4~160 nm）+ 同心圆 + 跑道线段 + 目标点/航向线/航班信息。
+        # 不另开窗口：挂到面板上，在「进离港时刻表」页右栏用 draw list 直接画。
         _radar_cfg = self.cfg.get("radar", {}) or {}
         self.radar = radarmod.Radar(
             log=self.log,
-            radius_nm=float(_radar_cfg.get("radius_nm", 35.0) or 35.0),
+            radius_nm=float(_radar_cfg.get("radius_nm", 20.0) or 20.0),
             ring_nm=float(_radar_cfg.get("ring_nm", 5.0) or 5.0),
             heading_line=bool(_radar_cfg.get("heading_line", True)),
             show_route=bool(_radar_cfg.get("show_route", True)),
@@ -158,7 +158,10 @@ class PythonInterface(object):
             self.radar.bind(self._radar_data)
         except Exception:
             self.log("[RADAR] 初始化异常:\n%s" % traceback.format_exc())
-        self.show_radar = bool(_radar_cfg.get("enable", False))
+        try:
+            self.panel.attach_radar(self.radar)
+        except Exception:
+            self.log("[RADAR] 挂到时刻表页异常:\n%s" % traceback.format_exc())
 
         # 座舱视野里的航班号浮字（三维坐标投影到屏幕，纯绘制，不改任何东西）
         labels_cfg = self.cfg.get("labels", {})
@@ -192,7 +195,6 @@ class PythonInterface(object):
         if not self.master:
             return False
         return bool(self.show_panel or self.show_overlay
-                    or getattr(self, "show_radar", False)
                     or (getattr(self, "hud", None) is not None and self.hud.enabled)
                     or (getattr(self, "tcas", None) is not None and self.tcas.enabled))
 
@@ -224,7 +226,6 @@ class PythonInterface(object):
                 "hud": bool(getattr(self.hud, "enabled", False)),
                 "maplayer": bool(getattr(self.maplayer, "enabled", False)),
                 "tcas": bool(getattr(self.tcas, "enabled", False)),
-                "radar": bool(getattr(self, "show_radar", False)),
             }
             self.master = False
             n = 0
@@ -236,13 +237,8 @@ class PythonInterface(object):
             self.show_panel = False
             self.show_overlay = False
             self.show_sched_text = False
-            self.show_radar = False
             try:
                 self.panel.hide()
-            except Exception:
-                pass
-            try:
-                self.radar.hide()
             except Exception:
                 pass
             try:
@@ -289,12 +285,6 @@ class PythonInterface(object):
                 self.panel.show()
             except Exception:
                 pass
-        self.show_radar = bool(s.get("radar", False))
-        if self.show_radar:
-            try:
-                self._ensure_radar()
-            except Exception:
-                self.log("[RADAR] 总开关恢复显示异常:\n%s" % traceback.format_exc())
         if self.enabled and self.draw_phase is None:
             self._register_draw()
         try:
@@ -321,11 +311,10 @@ class PythonInterface(object):
         # 面板/状态行/航班号标签都挂在同一个 draw 回调上
         if self._need_draw():
             self._register_draw()
-        self.log("[INI] 插件已启用，刷新间隔 %.2fs，交通面板 %s，雷达 %s"
+        self.log("[INI] 插件已启用，刷新间隔 %.2fs，交通面板 %s，时刻表/雷达 %s"
                  % (self._interval(),
                     "开" if (self.show_panel and getattr(self.panel, "ok", False)) else "关",
-                    "开" if (getattr(self, "show_radar", False)
-                             and getattr(self.radar, "ok", False)) else "关"))
+                    "可用（同一页）" if getattr(self.radar, "ok", False) else "不可用"))
         self.log("[INI] 提醒：参与多人连飞（VATSIM / IVAO / Swift 等）时务必先关闭本插件，"
                  "它会和联机交通抢机位与 TCAS 目标")
         return 1
@@ -424,8 +413,8 @@ class PythonInterface(object):
         ])
         self._add_submenu("窗口与显示", [
             ("panel", "交通面板  显示 / 隐藏"),
-            ("sched", "进离港时刻表  打开"),
-            ("radar", "雷达窗口  显示 / 隐藏"),
+            ("sched", "进离港时刻表 + 雷达  打开"),
+            ("radar", "雷达（已并入时刻表页）  打开"),
             ("overlay", "屏幕状态行  显示 / 隐藏"),
             ("maplayer", "地图航班标签  显示 / 隐藏"),
             ("hud", "座舱航班浮字  显示 / 隐藏"),
@@ -550,7 +539,7 @@ class PythonInterface(object):
             try:
                 rc = self.cfg.get("radar", {}) or {}
                 self.radar.configure(
-                    radius_nm=float(rc.get("radius_nm", 35.0) or 35.0),
+                    radius_nm=float(rc.get("radius_nm", 20.0) or 20.0),
                     ring_nm=float(rc.get("ring_nm", 5.0) or 5.0),
                     heading_line=bool(rc.get("heading_line", True)),
                     show_route=bool(rc.get("show_route", True)),
@@ -572,6 +561,10 @@ class PythonInterface(object):
         self.show_panel = not self.show_panel
         self.show_sched_text = False        # 面板要显示时，屏幕文字版收起来，免得两份叠着
         if self.show_panel:
+            try:
+                self.panel.set_mode(self.sched_tab)
+            except Exception:
+                pass
             self._ensure_panel(force=True)  # 面板以前被判定坏掉过，这里顺手复活它
         else:
             try:
@@ -602,59 +595,14 @@ class PythonInterface(object):
             self.log("[PANEL] 显示异常:\n%s" % traceback.format_exc())
             return False
 
-    # ------------------------------------------------------------ 雷达窗口
-    def _radar_geom(self):
-        """雷达窗口摆在哪：贴屏幕右侧，宽高来自 ``[radar]`` 配置。
-
-        X-Plane 的窗口几何是 XP 像素坐标、原点在**左下角**：(left, top, right, bottom)。
-        读不到屏幕尺寸时按 1920x1080 摆，至少不会跑到屏幕外看不见。
-        """
-        cfg = self.cfg.get("radar", {}) or {}
-        w = max(240, int(cfg.get("width", 440) or 440))
-        h = max(240, int(cfg.get("height", 500) or 500))
-        try:
-            sw = int(self.layer.read_int("sim/graphics/view/window_width", 0) or 0)
-            sh = int(self.layer.read_int("sim/graphics/view/window_height", 0) or 0)
-        except Exception:
-            sw = sh = 0
-        if sw < 640 or sh < 480:
-            sw, sh = 1920, 1080
-        left = max(20, sw - w - 30)
-        top = max(h + 20, sh - 40)
-        return (left, top, left + w, top - h)
-
-    def _ensure_radar(self, force=False):
-        if not getattr(self, "show_radar", False):
-            return False
-        r = getattr(self, "radar", None)
-        if r is None or not getattr(r, "ok", False):
-            return False
-        try:
-            return bool(r.show(self._radar_geom()))
-        except Exception:
-            self.log("[RADAR] 显示异常:\n%s" % traceback.format_exc())
-            return False
-
+    # ------------------------------------------------------------ 雷达（已并入时刻表页）
     def _toggle_radar(self):
-        self.show_radar = not bool(getattr(self, "show_radar", False))
-        if self.show_radar:
-            if not self._ensure_radar(force=True):
-                # 打不开窗口就把开关退回去，否则每次绘制回调都会白试一遍
-                self.show_radar = False
-                self.log("[RADAR] 窗口打不开（缺 imgui / xp_imgui），雷达不可用")
-        else:
-            try:
-                self.radar.hide()
-            except Exception:
-                pass
-        if self.enabled and self.draw_phase is None:
-            self._register_draw()
-        self.log("[RADAR] %s（%.0f NM，本机为中心）"
-                 % ("显示" if self.show_radar else "隐藏",
-                    getattr(self.radar, "radius_nm", 35.0)))
+        """兼容旧菜单 key：不再有独立雷达窗口，直接打开合并后的时刻表页。"""
+        self.log("[RADAR] 雷达已并入时刻表页，打开「进离港时刻表 + 雷达」")
+        self._open_sched()
 
     def _radar_data(self):
-        """雷达窗口每帧现取的数据：己机位置、本场跑道线段、在飞目标。"""
+        """嵌入雷达每帧现取的数据：己机位置、本场跑道线段、在飞目标。"""
         lat, lon, ok = self._player_position()
         r = self.mgr.last_report or {}
         icao = r.get("airport")
@@ -673,9 +621,13 @@ class PythonInterface(object):
         }
 
     def _open_sched(self):
-        """打开进离港时刻表：优先面板的「时刻表」页，面板不可用就摊在屏幕上。"""
+        """打开「进离港时刻表 + 雷达」同页：面板不可用时仍退回屏幕文字。"""
         was_text = bool(self.show_sched_text)
         self.sched_tab = "sched"
+        try:
+            self.panel.set_mode("sched")
+        except Exception:
+            pass
         self.sched_page = None
         self.show_panel = True
         ok = self._ensure_panel(force=True)
@@ -876,6 +828,10 @@ class PythonInterface(object):
         """面板顶部页签与时刻表翻页。"""
         if what in ("live", "sched"):
             self.sched_tab = what
+            try:
+                self.panel.set_mode(what)
+            except Exception:
+                self.log("[PANEL] 切换页签尺寸异常:\n%s" % traceback.format_exc())
             return
         view = self._schedule_view()
         pages = max(1, int(view.get("pages") or 1))
@@ -969,6 +925,12 @@ class PythonInterface(object):
         if hour is None:
             hour = self._local_hour()
         hour = float(hour) % 24.0
+        radar_data = {}
+        if self.sched_tab == "sched":
+            try:
+                radar_data = self._radar_data()
+            except Exception:
+                self.log("[RADAR] 面板取数异常:\n%s" % traceback.format_exc())
         return {
             "airport": r.get("airport"),
             "clock": "%02d:%02d" % (int(hour), int((hour - int(hour)) * 60)),
@@ -984,6 +946,7 @@ class PythonInterface(object):
                      if getattr(self.tcas, "enabled", False) else "off"),
             "tab": self.sched_tab,
             "sched": self._schedule_view() if self.sched_tab == "sched" else {},
+            "radar": radar_data,
         }
 
     def _dump_state(self):
@@ -1224,10 +1187,6 @@ class PythonInterface(object):
         # 面板不可用时的兜底：把时刻表直接写在屏幕上（纯 ASCII，绝不依赖 imgui）
         if self.show_sched_text:
             self._draw_sched_text(620)
-        # 雷达：窗口内容由 xp_imgui 的窗口绘制回调每帧自己画，这里只保证窗口存在
-        if getattr(self, "show_radar", False):
-            if getattr(self, "radar", None) is not None and self.radar.win is None:
-                self._ensure_radar()
         # TCAS 目标必须每帧喂（X-Plane 对 10 帧没更新的目标直接丢弃），
         # 所以放在这个每帧都会跑的回调里，而不是 0.5 秒一次的 _tick 里
         if getattr(self, "tcas", None) and self.tcas.enabled:

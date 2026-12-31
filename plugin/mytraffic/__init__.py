@@ -9,4 +9,4 @@
 - xp_layer XPLM 接口探测封装（唯一接触 X-Plane 的地方）
 - traffic  调度核心：选机场、选航班、管实例
 """
-__version__ = "1.1.2"
+__version__ = "1.1.3"

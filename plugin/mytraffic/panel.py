@@ -45,6 +45,7 @@ STATUS_EN = {
     "离场": "DEPARTING",
 }
 ROWS_PER_PAGE = 13
+COMPACT_GEOM = (24, 706, 464, 120)     # 左侧窄面板（Traffic 页）
 
 
 class Panel(object):
@@ -57,7 +58,10 @@ class Panel(object):
         self.can_window = False  # 能建真正的 XP 窗口（真机才 True）
         self.win = None
         self.visible = False
-        self._geom = (24, 706, 464, 120)   # left, top, right, bottom（XP 像素坐标，原点左下）
+        self._geom = COMPACT_GEOM          # left, top, right, bottom（XP 像素坐标，原点左下）
+        self.mode = "live"               # live / sched；sched 用宽版，左时刻表右雷达
+        self._geom_dirty = False
+        self.radar = None
         self._get_data = None
         self._cbs = (None, None, None, None)   # on_level / on_overlay / on_motion / on_page
         self._errors = 0
@@ -91,6 +95,55 @@ class Panel(object):
         self._get_data = get_data
         self._cbs = (on_level, on_overlay, on_motion, on_page)
 
+    def attach_radar(self, radar):
+        """把雷达对象挂到面板上；时刻表页会在右栏直接画它的画布。"""
+        self.radar = radar
+
+    # ------------------------------------------------------------ 窗口尺寸
+    def _screen_size(self):
+        try:
+            w, h = self.xp.getScreenSize()
+            w, h = int(w), int(h)
+            if w >= 640 and h >= 480:
+                return w, h
+        except Exception:
+            pass
+        return 1920, 1080
+
+    def _geom_for(self, mode):
+        """Traffic 页用原来的窄面板；时刻表+雷达页用宽版，并夹在屏幕内。"""
+        if mode != "sched":
+            return COMPACT_GEOM
+        sw, sh = self._screen_size()
+        width = min(1040, max(760, sw - 80))
+        height = min(680, max(560, sh - 140))
+        bottom = max(40, min(90, sh - height - 60))
+        top = bottom + height
+        if top > sh - 20:
+            top = sh - 20
+            bottom = max(20, top - height)
+        return (24, top, 24 + width, bottom)
+
+    def set_mode(self, mode):
+        """切换页签时调整窗口尺寸（不重建窗口；下一帧绘制前生效）。"""
+        mode = "sched" if mode == "sched" else "live"
+        new_geom = self._geom_for(mode)
+        self.mode = mode
+        if new_geom != self._geom:
+            self._geom = new_geom
+            self._geom_dirty = True
+
+    def _apply_pending_geometry(self):
+        if not self._geom_dirty:
+            return
+        self._geom_dirty = False
+        if self.win is None or self.xp is None:
+            return
+        try:
+            self.xp.setWindowGeometry(self.win.windowID, *self._geom)
+        except Exception as exc:
+            self.log("[PANEL] 调整窗口尺寸失败: %s" % exc)
+
     # ------------------------------------------------------------ 显示 / 隐藏
     def show(self):
         if not self.ok:
@@ -102,6 +155,7 @@ class Panel(object):
             return False
         if self.win is None and not self._create():
             return False
+        self._apply_pending_geometry()
         try:
             self.xp.setWindowIsVisible(self.win.windowID, 1)
             self.xp.bringWindowToFront(self.win.windowID)
@@ -183,6 +237,7 @@ class Panel(object):
         if not self.ok:
             return
         try:
+            self._apply_pending_geometry()
             data = self._get_data() if self._get_data else {}
             on_level, on_overlay, on_motion, on_page = self._cbs
             self._body(data, on_level, on_overlay, on_motion, on_page)
@@ -210,7 +265,7 @@ class Panel(object):
         if ig.button(("* Traffic" if tab == "live" else "Traffic"), 100, 0) and on_page:
             on_page("live")
         ig.same_line(0.0, 4.0)
-        if ig.button(("* Timetable" if tab == "sched" else "Timetable"), 100, 0) and on_page:
+        if ig.button(("* Timetable & Radar" if tab == "sched" else "Timetable & Radar"), 150, 0) and on_page:
             on_page("sched")
         ig.text("Airport: %s    Local: %s"
                 % (d.get("airport") or "no airport nearby", d.get("clock") or "--:--"))
@@ -267,9 +322,32 @@ class Panel(object):
         ig.text("More toggles: Plugins > MyCslTraffic")
 
     def _sched_body(self, d, on_page=None):
-        """进离港时刻表页：每页 ROWS_PER_PAGE 班，按时刻排序。"""
+        """进离港时刻表 + 雷达同页：左栏每页 ROWS_PER_PAGE 班，右栏嵌入雷达画布。"""
         ig = self.ig
-        s = d.get("sched") or {}
+        cols = False
+        try:
+            ig.columns(2, "sched_radar", False)
+            cols = True
+        except Exception:
+            cols = False
+        try:
+            self._sched_left(d.get("sched") or {}, on_page)
+        finally:
+            if cols:
+                try:
+                    ig.next_column()
+                except Exception:
+                    cols = False
+        self._radar_pane(d)
+        if cols:
+            try:
+                ig.columns(1)
+            except Exception:
+                pass
+
+    def _sched_left(self, s, on_page=None):
+        """时刻表本体（左栏）：班次列表与翻页。"""
+        ig = self.ig
         if not s.get("icao"):
             ig.text("(no timetable: not near an airport)")
             ig.text("")
@@ -309,3 +387,17 @@ class Panel(object):
         if ig.button("Next", 70, 0) and on_page:
             on_page("sched_next")
         ig.text("runways follow live wind")
+
+    def _radar_pane(self, d):
+        """右栏：直接调用雷达对象自绘，不再另开独立窗口。"""
+        radar = self.radar
+        if radar is None or not getattr(radar, "ok", False):
+            self.ig.text("(radar unavailable)")
+            self.ig.text("")
+            self.ig.text("Radar is embedded here when imgui is available")
+            return
+        try:
+            radar.draw_embedded(d.get("radar") or {})
+        except Exception as exc:
+            self.log("[PANEL] 嵌入雷达绘制失败: %s" % exc)
+            self.ig.text("(radar draw failed; see log)")
